@@ -170,6 +170,20 @@ export async function GET(req: NextRequest) {
         summary.bezetting_pns = parseInt(String(roleBreakdown.pns), 10);
         summary.bezetting_pppk = parseInt(String(roleBreakdown.pppk), 10);
 
+        // Query untuk total beban kerja (SUM waktu_penyelesaian_jam dari tugas_pokok_abk)
+        const bebanKerjaQuery = `
+            ${biroFilterCTE}
+            SELECT COALESCE(SUM(tpa.waktu_penyelesaian_jam), 0) as total_beban_kerja
+            FROM tugas_pokok_abk tpa
+            INNER JOIN (
+                SELECT id, versi_id
+                FROM peta_jabatan
+                ${whereClause ? whereClause + " AND deleted_at IS NULL" : "WHERE deleted_at IS NULL"}
+            ) pj ON pj.id = tpa.peta_jabatan_id AND pj.versi_id = tpa.versi_id
+        `;
+        const bebanKerjaResult = await runQuery('bebanKerjaQuery', bebanKerjaQuery, params);
+        summary.total_beban_kerja = Number(bebanKerjaResult.rows[0]?.total_beban_kerja ?? 0);
+
         // Query untuk breakdown by jenis_jabatan di peta_jabatan
         const byJenisQuery = `
             ${biroFilterCTE}
@@ -446,6 +460,7 @@ export async function GET(req: NextRequest) {
                 total_selisih: Number(summary.total_selisih ?? 0),
                 bezetting_pns: Number(summary.bezetting_pns ?? 0),
                 bezetting_pppk: Number(summary.bezetting_pppk ?? 0),
+                total_beban_kerja: Number(summary.total_beban_kerja ?? 0),
             },
             byJenis: byJenis.map((r: any) => ({
                 jenis: r.jenis,

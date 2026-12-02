@@ -26,6 +26,7 @@ type SummaryData = {
     total_selisih: number;
     bezetting_pns: number;
     bezetting_pppk: number;
+    total_beban_kerja?: number;
 };
 
 type BreakdownItem = {
@@ -89,7 +90,7 @@ type SummaryCardProps = {
     icon: string;
     color: string;
     subtitle?: string;
-    breakdown?: { label: string; value: number }[];
+    breakdown?: { label: string; value: number; percentage?: string }[];
 };
 
 const COLORS = ["#8FC54A", "#80C15D", "#6DB980", "#3CA8CD", "#48ADBC", "#83C7E8"];
@@ -215,7 +216,7 @@ export default function DashboardPage() {
             if (selectedLokasi?.value) params.append("lokasi", selectedLokasi.value);
             if (selectedKelas?.value) params.append("kelas_jabatan", selectedKelas.value);
             if (displayMode) params.append("mode", displayMode);
-        if (activeVersion) params.append("versi_id", activeVersion);
+            if (activeVersion) params.append("versi_id", activeVersion);
 
             const url = `/api/dashboard/jabatan?${params.toString()}`;
             const res = await apiFetch(url, forceNoCache ? { cache: 'no-store' } : undefined);
@@ -277,7 +278,7 @@ export default function DashboardPage() {
                     <p className="text-red-600 dark:text-red-300 text-sm">{error}</p>
                     <div className="mt-4 flex gap-3">
                         <button
-                            onClick={() => loadData()}
+                            onClick={() => loadData(true)}
                             className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors"
                         >
                             Coba Lagi
@@ -437,8 +438,11 @@ export default function DashboardPage() {
         bezetting_pppk: Number(summary.bezetting_pppk ?? 0) + additionalErrorPPPK,
         total_bezetting: Number(summary.total_bezetting ?? 0) + additionalErrorPNS + additionalErrorPPPK,
         total_selisih: Number(summary.total_selisih ?? 0) + additionalErrorPNS + additionalErrorPPPK,
+        total_beban_kerja: Number(summary.total_beban_kerja ?? 0),
     };
     const activeJabatanRows = byNamaJabatan;
+    const totalBezettingBreakdown = (displaySummary.bezetting_pns || 0) + (displaySummary.bezetting_pppk || 0);
+    const calcBezettingPct = (val: number) => totalBezettingBreakdown > 0 ? ((val / totalBezettingBreakdown) * 100).toFixed(1) : '0.0';
 
     // Build per-jenis aggregation from filtered rows (with fungsional jenjang normalization)
     const displayByJenis = (() => {
@@ -720,11 +724,11 @@ export default function DashboardPage() {
         });
 
         const ws = XLSX.utils.aoa_to_sheet(aoaData);
-        ws['!cols'] = [{wch: 40}, {wch: 40}, {wch: 15}, {wch: 15}, {wch: 15}, {wch: 15}];
-        
+        ws['!cols'] = [{ wch: 40 }, { wch: 40 }, { wch: 15 }, { wch: 15 }, { wch: 15 }, { wch: 15 }];
+
         if (ws['A1']) ws['A1'].s = { font: { bold: true, sz: 14 } };
         if (ws['A2']) ws['A2'].s = { font: { bold: true, sz: 11, italic: true } };
-        
+
         const borderAll = {
             top: { style: 'thin', color: { rgb: "000000" } },
             bottom: { style: 'thin', color: { rgb: "000000" } },
@@ -812,9 +816,9 @@ export default function DashboardPage() {
     <h2>Total Jabatan</h2>`;
 
             let lastSyncStr = "Tidak diketahui";
-        if (data?.last_sync_date) {
-            lastSyncStr = new Date(data.last_sync_date).toLocaleString('id-ID', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' WIB';
-        }
+            if (data?.last_sync_date) {
+                lastSyncStr = new Date(data.last_sync_date).toLocaleString('id-ID', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' WIB';
+            }
             html += `    <p><strong>Terakhir Sinkronisasi Per:</strong> ${lastSyncStr}</p>`;
 
             if (filterLines.length > 0) {
@@ -1038,9 +1042,9 @@ export default function DashboardPage() {
     <h2>Total Per Jenis Jabatan</h2>`;
 
             let lastSyncStr = "Tidak diketahui";
-        if (data?.last_sync_date) {
-            lastSyncStr = new Date(data.last_sync_date).toLocaleString('id-ID', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' WIB';
-        }
+            if (data?.last_sync_date) {
+                lastSyncStr = new Date(data.last_sync_date).toLocaleString('id-ID', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' WIB';
+            }
             html += `    <p><strong>Terakhir Sinkronisasi Per:</strong> ${lastSyncStr}</p>`;
 
             if (filterLines.length > 0) {
@@ -1283,9 +1287,9 @@ export default function DashboardPage() {
             const rows = filteredDataError;
 
             let lastSyncStr = "Tidak diketahui";
-        if (data?.last_sync_date) {
-            lastSyncStr = new Date(data.last_sync_date).toLocaleString('id-ID', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' WIB';
-        }
+            if (data?.last_sync_date) {
+                lastSyncStr = new Date(data.last_sync_date).toLocaleString('id-ID', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' WIB';
+            }
 
             let html = `<!DOCTYPE html>
 <html>
@@ -1573,39 +1577,38 @@ export default function DashboardPage() {
                 }
             `}</style>
 
-            <div className="flex flex-col space-y-6 pb-8 px-4 sm:px-0">
+            <div className="flex flex-col space-y-4 pb-6 px-4 sm:px-0">
                 {/* Header */}
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
                     <div>
-                        <div className="flex items-center gap-3 mt-6 mb-2">
-                            <div className="w-10 h-10 flex-shrink-0 bg-gradient-to-br from-brand-500 to-brand-600 rounded-xl flex items-center justify-center shadow-lg">
-                                <svg className="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <div className="flex items-center gap-3 mt-2 mb-1">
+                            <div className="w-9 h-9 flex-shrink-0 bg-gradient-to-br from-brand-500 to-brand-600 rounded-xl flex items-center justify-center shadow-lg">
+                                <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
                                 </svg>
                             </div>
                             <div>
                                 <div className="flex flex-wrap items-center gap-2">
-                                    <h1 className="text-2xl sm:text-3xl font-bold text-gray-900 dark:text-white">Rekap Jabatan</h1>
+                                    <h1 className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-white leading-tight">Rekap Jabatan</h1>
                                     {currentVersionObj && (
-                                        <span className={`text-xs px-2.5 py-0.5 rounded-full font-semibold border ${
-                                            currentVersionObj.status === 'AKTIF'
+                                        <span className={`text-[11px] px-2 py-0.5 rounded-full font-semibold border whitespace-nowrap ${currentVersionObj.status === 'AKTIF'
                                                 ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-400 dark:border-emerald-800'
                                                 : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-400 dark:border-amber-800'
-                                        }`}>{currentVersionObj.nama_versi} ({currentVersionObj.status})</span>
+                                            }`}>{currentVersionObj.nama_versi} ({currentVersionObj.status})</span>
                                     )}
                                 </div>
-                                <p className="text-sm text-gray-600 dark:text-gray-400 mt-0.5">
+                                <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-400 mt-0.5">
                                     Visualisasi dan analisis data jabatan
                                 </p>
                             </div>
                         </div>
                     </div>
-                    <div className="flex flex-col sm:flex-row gap-3 items-center">
+                    <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center shrink-0">
 
                         <div className="relative w-full sm:w-auto">
                             <button
                                 onClick={() => setExportMenuOpen(!exportMenuOpen)}
-                                className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 border border-gray-300 dark:border-gray-600 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-700 transition-all duration-200 shadow-sm hover:shadow font-medium"
+                                className="w-full sm:w-auto whitespace-nowrap inline-flex items-center justify-center gap-2 px-4 py-2 text-sm bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 border border-gray-300 dark:border-gray-600 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-700 transition-all duration-200 shadow-sm hover:shadow font-medium"
                             >
                                 <svg className="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
@@ -1643,10 +1646,10 @@ export default function DashboardPage() {
                             )}
                         </div>
                         <button
-                            onClick={() => loadData()}
-                            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-gradient-to-r from-brand-600 to-brand-700 text-white rounded-xl hover:from-brand-700 hover:to-brand-800 transition-all duration-200 shadow-lg hover:shadow-xl font-medium"
+                            onClick={() => loadData(true)}
+                            className="w-full sm:w-auto whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2 text-sm bg-gradient-to-r from-brand-600 to-brand-700 text-white rounded-xl hover:from-brand-700 hover:to-brand-800 transition-all duration-200 shadow-lg hover:shadow-xl font-medium"
                         >
-                            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <svg className="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
                             </svg>
                             Refresh Data
@@ -1655,8 +1658,9 @@ export default function DashboardPage() {
                 </div>
 
                 {/* Filters */}
-                <div className="bg-gradient-to-br from-gray-50 to-gray-50 dark:from-gray-800 dark:to-gray-800/50 rounded-2xl shadow-lg border border-gray-200 dark:border-gray-700 p-4 sm:p-6">
-                    <div className="flex flex-wrap items-center gap-3 mb-5">
+                <div className="bg-gradient-to-br from-gray-50 to-gray-50 dark:from-gray-800 dark:to-gray-800/50 rounded-2xl shadow-lg border border-gray-200 dark:border-gray-700 p-4">
+                    <div className="flex flex-wrap items-center gap-3 mb-3.5">
+
                         <div className="w-8 h-8 bg-brand-100 dark:bg-brand-900/30 rounded-lg flex items-center justify-center shrink-0">
                             <svg className="w-5 h-5 text-brand-600 dark:text-brand-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" />
@@ -1772,9 +1776,9 @@ export default function DashboardPage() {
 
 
                 {/* Summary Cards */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3 xl:gap-4">
                     <SummaryCard
-                        title="Total Jenis Jabatan"
+                        title="Jenis Jabatan"
                         value={displaySummary.total_jabatan}
                         icon="📊"
                         color="bg-blue-500"
@@ -1785,8 +1789,8 @@ export default function DashboardPage() {
                         icon="👥"
                         color="bg-green-500"
                         breakdown={[
-                            { label: 'PNS', value: displaySummary.bezetting_pns || 0 },
-                            { label: 'PPPK', value: displaySummary.bezetting_pppk || 0 }
+                            { label: 'PNS', value: displaySummary.bezetting_pns || 0, percentage: calcBezettingPct(displaySummary.bezetting_pns || 0) },
+                            { label: 'PPPK', value: displaySummary.bezetting_pppk || 0, percentage: calcBezettingPct(displaySummary.bezetting_pppk || 0) }
                         ]}
                     />
                     <SummaryCard
@@ -1800,6 +1804,12 @@ export default function DashboardPage() {
                         value={displaySummary.total_selisih}
                         icon={displaySummary.total_selisih >= 0 ? "📈" : "📉"}
                         color={displaySummary.total_selisih >= 0 ? "bg-orange-500" : "bg-red-500"}
+                    />
+                    <SummaryCard
+                        title="Beban Kerja (Jam)"
+                        value={displaySummary.total_beban_kerja}
+                        icon="⏱️"
+                        color="bg-purple-500"
                     />
                 </div>
 
@@ -1995,9 +2005,9 @@ export default function DashboardPage() {
                                                         title={isExpanded ? "Tutup Detail" : "Buka Detail"}
                                                     >
                                                         {isExpanded ? (
-                                                            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 15l7-7 7 7" /></svg>
+                                                            <svg className="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 15l7-7 7 7" /></svg>
                                                         ) : (
-                                                            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" /></svg>
+                                                            <svg className="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" /></svg>
                                                         )}
                                                     </button>
                                                 </div>
@@ -2968,12 +2978,12 @@ function SummaryCard(props: SummaryCardProps) {
 
     return (
         <div className="relative group h-full">
-            <div className="absolute inset-0 bg-gradient-to-br from-brand-200/70 to-blue-light-200/70 dark:from-brand-800/30 dark:to-blue-light-800/30 backdrop-blur-xl rounded-[2rem] border-4 border-white dark:border-white/90 shadow-lg transition-all duration-300 group-hover:scale-[1.02] dark:group-hover:from-brand-700/40 dark:group-hover:to-blue-light-700/40 group-hover:shadow-xl group-hover:border-brand-500 dark:group-hover:border-brand-400" />
+            <div className="absolute inset-0 bg-gradient-to-br from-brand-200/70 to-blue-light-200/70 dark:from-brand-800/30 dark:to-blue-light-800/30 backdrop-blur-xl rounded-3xl border-[3px] border-white dark:border-white/90 shadow-lg transition-all duration-300 group-hover:scale-[1.02] dark:group-hover:from-brand-700/40 dark:group-hover:to-blue-light-700/40 group-hover:shadow-xl group-hover:border-brand-500 dark:group-hover:border-brand-400" />
 
             {/* Content */}
-            <div className="relative p-6 h-full flex flex-col z-10">
-                <div className="flex items-start justify-between mb-4">
-                    <div className="w-14 h-14 flex-shrink-0 bg-white/50 dark:bg-white/10 rounded-2xl flex items-center justify-center text-2xl shadow-sm backdrop-blur-md border-2 border-white dark:border-white/30 text-brand-900 dark:text-brand-100 transition-all duration-300 group-hover:rotate-6 group-hover:border-brand-400 dark:group-hover:border-brand-300">
+            <div className="relative p-3.5 2xl:p-5 h-full flex flex-col z-10">
+                <div className="flex items-start justify-between mb-2.5">
+                    <div className="w-10 h-10 2xl:w-12 2xl:h-12 flex-shrink-0 bg-white/50 dark:bg-white/10 rounded-xl flex items-center justify-center text-lg 2xl:text-2xl shadow-sm backdrop-blur-md border-2 border-white dark:border-white/30 text-brand-900 dark:text-brand-100 transition-all duration-300 group-hover:rotate-6 group-hover:border-brand-400 dark:group-hover:border-brand-300">
                         {icon}
                     </div>
                     {subtitle && (
@@ -2983,18 +2993,20 @@ function SummaryCard(props: SummaryCardProps) {
                     )}
                 </div>
 
-                <h3 className="text-base font-semibold text-brand-900/70 dark:text-brand-100/70 mb-1">{title}</h3>
-
-                <p className="text-3xl font-semibold text-brand-950 dark:text-white tracking-tight leading-none mb-6 drop-shadow-sm">
+                <h3 className="text-[13px] 2xl:text-sm font-semibold text-brand-900/70 dark:text-brand-100/70 mb-1 whitespace-nowrap">{title}</h3>
+                <p className="text-xl xl:text-[22px] 2xl:text-[26px] font-bold text-brand-950 dark:text-white tracking-tight leading-tight mb-3 drop-shadow-sm whitespace-nowrap">
                     {(value ?? 0).toLocaleString("id-ID")}
                 </p>
 
                 {breakdown && breakdown.length > 0 && (
-                    <div className="mt-auto pt-4 border-t border-brand-900/10 dark:border-white/10 flex items-start gap-8">
+                    <div className="mt-auto pt-2.5 border-t border-brand-900/10 dark:border-white/10 grid grid-cols-2 gap-2 items-start">
                         {breakdown.map((item, idx) => (
-                            <div key={idx} className="flex flex-col">
-                                <span className="text-xs font-semibold text-brand-900/60 dark:text-brand-100/60 uppercase tracking-wide mb-1">{item.label}</span>
-                                <span className="text-xl font-bold text-brand-900 dark:text-white leading-none">{item.value.toLocaleString('id-ID')}</span>
+                            <div key={idx} className="flex flex-col min-w-0">
+                                <span className="text-[10px] 2xl:text-xs font-semibold text-brand-900/60 dark:text-brand-100/60 uppercase tracking-wide mb-0.5">{item.label}</span>
+                                <span className="text-sm xl:text-[15px] 2xl:text-lg font-bold text-brand-900 dark:text-white leading-tight">{item.value.toLocaleString('id-ID')}</span>
+                                {item.percentage !== undefined && (
+                                    <span className="text-[11px] 2xl:text-xs font-semibold text-brand-900/70 dark:text-brand-100/70 leading-tight">({item.percentage}%)</span>
+                                )}
                             </div>
                         ))}
                     </div>
