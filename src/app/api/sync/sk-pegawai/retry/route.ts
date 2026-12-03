@@ -21,7 +21,7 @@ export async function POST(req: NextRequest) {
       return addCorsHeaders(response, origin);
     }
 
-    const result = await retrySkErrors();
+    const result = await retrySkErrors(undefined, true, user.email || user.full_name || user.id);
     
     const response = NextResponse.json({
       ok: true,
@@ -32,6 +32,8 @@ export async function POST(req: NextRequest) {
         totalUnmatched: result.unmatchedRecords.length,
         totalInactive: result.totalInactive,
         errors: result.errors,
+        movements: result.movements || [],
+        movementSummary: result.movementSummary || null,
         logFilePaths: result.logFilePaths,
       },
     });
@@ -78,7 +80,7 @@ export async function GET(req: NextRequest) {
               message: message,
             });
             controller.enqueue(encoder.encode(`data: ${data}\n\n`));
-          });
+          }, true, user?.email || user?.full_name || user?.id);
           
           const finalData = JSON.stringify({
             progress: 100,
@@ -91,6 +93,8 @@ export async function GET(req: NextRequest) {
               totalUnmatched: syncResult.unmatchedRecords.length,
               totalInactive: syncResult.totalInactive,
               errors: syncResult.errors,
+              movements: syncResult.movements || [],
+              movementSummary: syncResult.movementSummary || null,
               logFilePaths: syncResult.logFilePaths,
             },
           });

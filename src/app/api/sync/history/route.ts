@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { getUserFromReq, hasRole } from "@/lib/auth";
 import { handleCorsOptions, addCorsHeaders } from "@/lib/cors";
 import pool from "@/lib/db";
+import { readFile } from "fs/promises";
+import { summarizeMovements } from "@/lib/sync-movements";
 
 export async function OPTIONS(req: NextRequest) {
   return handleCorsOptions(req);
@@ -31,6 +33,7 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const limit = parseInt(searchParams.get('limit') || '10');
     const syncType = searchParams.get('type') || 'pegawai';
+    const includeMovements = searchParams.get('includeMovements') === 'true';
 
     const { rows } = await pool.query(
       `SELECT 
@@ -52,18 +55,56 @@ export async function GET(req: NextRequest) {
       [syncType, limit]
     );
 
+    const history = includeMovements
+      ? await Promise.all(
+          rows.map(async (row) => {
+            if (!row.log_file_json) {
+              return {
+                ...row,
+                movements: null,
+                movementSummary: null,
+                hasMovementTracking: false,
+              };
+            }
+            try {
+              const raw = await readFile(row.log_file_json, "utf-8");
+              const parsed = JSON.parse(raw);
+              const hasMovements = Array.isArray(parsed?.movements);
+              const movements = hasMovements ? parsed.movements : null;
+              const movementSummary = hasMovements
+                ? parsed.movementSummary || summarizeMovements(movements)
+                : null;
+              return {
+                ...row,
+                movements,
+                movementSummary,
+                hasMovementTracking: hasMovements,
+              };
+            } catch {
+              return {
+                ...row,
+                movements: null,
+                movementSummary: null,
+                hasMovementTracking: false,
+              };
+            }
+          })
+        )
+      : rows;
+
     const response = NextResponse.json({
       ok: true,
-      history: rows,
+      history,
     });
     
     return addCorsHeaders(response, origin);
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const detail = error instanceof Error ? error.message : String(error);
     console.error('[SYNC HISTORY] Error:', error);
     const response = NextResponse.json(
       { 
         error: "Gagal mengambil riwayat sinkronisasi",
-        detail: error.message 
+        detail 
       },
       { status: 500 }
     );

@@ -7,12 +7,35 @@ import Button from '@/components/ui/button/Button';
 import { AlertIcon, CheckCircleIcon, CloseLineIcon, DownloadIcon, ArrowRightIcon } from '@/icons';
 import Swal from 'sweetalert2';
 
+type MovementType = 'MUTASI' | 'MASUK_BARU' | 'KELUAR';
+
+interface EmployeeMovement {
+  nip: string;
+  name: string;
+  role: string;
+  movementType: MovementType;
+  oldJabatan: string;
+  oldUnit: string;
+  newJabatan: string;
+  newUnit: string;
+  reason?: string;
+}
+
+interface MovementSummary {
+  totalMutasi: number;
+  totalMasukBaru: number;
+  totalKeluar: number;
+  totalChanges: number;
+}
+
 interface SyncResult {
   totalFetched: number;
   totalMatched: number;
   totalUnmatched: number;
   totalInactive: number;
-  errors: string[];
+  errors: any[];
+  movements?: EmployeeMovement[];
+  movementSummary?: MovementSummary | null;
   logFilePaths?: {
     json?: string;
     csv?: string;
@@ -31,6 +54,9 @@ interface SyncHistory {
   log_file_csv: string | null;
   synced_at: string;
   synced_by: string | null;
+  movements?: EmployeeMovement[] | null;
+  movementSummary?: MovementSummary | null;
+  hasMovementTracking?: boolean;
 }
 
 export default function SyncPegawaiPage() {
@@ -43,12 +69,16 @@ export default function SyncPegawaiPage() {
   const [activeTab, setActiveTab] = useState<'ST' | 'SK'>('SK');
   const [nipManual, setNipManual] = useState('');
   const [syncingManual, setSyncingManual] = useState(false);
+  const [movementFilter, setMovementFilter] = useState<'ALL' | MovementType>('ALL');
+  const [movementSearch, setMovementSearch] = useState('');
+  const [showAllMovements, setShowAllMovements] = useState(false);
+  const [downloadingType, setDownloadingType] = useState<string | null>(null);
 
   // Fetch last sync history
   const fetchLastSync = async (type: 'ST' | 'SK') => {
     try {
       const syncTypeParam = type === 'ST' ? 'pegawai' : 'SK_PEGAWAI';
-      const res = await fetch(`/api/sync/history?limit=1&type=${syncTypeParam}`);
+      const res = await fetch(`/api/sync/history?limit=1&type=${syncTypeParam}&includeMovements=true`);
       const data = await res.json();
       if (data.ok && data.history.length > 0) {
         setLastSync(data.history[0]);
@@ -166,6 +196,7 @@ export default function SyncPegawaiPage() {
 
         if (data.error) {
           eventSource.close();
+          fetchLastSync(activeTab);
           Swal.fire({
             icon: 'error',
             title: 'Error',
@@ -191,6 +222,9 @@ export default function SyncPegawaiPage() {
           // Set result from SSE response
           if (data.result) {
             setResult(data.result);
+            setMovementFilter('ALL');
+            setMovementSearch('');
+            setShowAllMovements(false);
           }
 
           // Refresh last sync history
@@ -209,6 +243,7 @@ export default function SyncPegawaiPage() {
       eventSource.onerror = (err) => {
         console.error('EventSource error:', err);
         eventSource.close();
+        fetchLastSync(activeTab);
         Swal.fire({
           icon: 'error',
           title: 'Koneksi Error',
@@ -277,6 +312,7 @@ export default function SyncPegawaiPage() {
             const data = JSON.parse(event.data);
             if (data.error) {
               source.close();
+              fetchLastSync(activeTab);
               Swal.fire({
                 icon: 'error',
                 title: 'Gagal',
@@ -299,6 +335,9 @@ export default function SyncPegawaiPage() {
               source.close();
               if (data.result) {
                 setResult(data.result);
+                setMovementFilter('ALL');
+                setMovementSearch('');
+                setShowAllMovements(false);
               }
               fetchLastSync(activeTab);
               Swal.fire({
@@ -315,6 +354,7 @@ export default function SyncPegawaiPage() {
         source.onerror = (err) => {
           console.error('EventSource failed:', err);
           source.close();
+          fetchLastSync(activeTab);
           Swal.fire({
             icon: 'error',
             title: 'Koneksi Terputus',
@@ -440,24 +480,40 @@ export default function SyncPegawaiPage() {
     }
   };
 
-  const downloadLatestCsv = async () => {
+  const downloadSyncReport = async (
+    kind: 'movements' | 'unmatched' | 'log',
+    format: 'csv' | 'xlsx' | 'json',
+    fallbackName: string,
+    successLabel: string
+  ) => {
+    const key = `${kind}-${format}`;
+    setDownloadingType(key);
     try {
-      const res = await fetch('/api/sync/download-csv');
+      const params = new URLSearchParams({
+        type: activeTab,
+        kind,
+        format,
+      });
+      const res = await fetch(`/api/sync/download-csv?${params.toString()}`);
 
       if (!res.ok) {
-        const errorData = await res.json();
-        throw new Error(errorData.error || 'Gagal mengunduh CSV');
+        let errMessage = 'Gagal mengunduh file';
+        try {
+          const errorData = await res.json();
+          errMessage = errorData.error || errMessage;
+        } catch {
+          // ignore parse failure
+        }
+        throw new Error(errMessage);
       }
 
-      // Create blob and download
       const blob = await res.blob();
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
 
-      // Get filename from Content-Disposition header
       const contentDisposition = res.headers.get('Content-Disposition');
-      let filename = 'unmatched-pegawai.csv';
+      let filename = fallbackName;
       if (contentDisposition) {
         const matches = /filename="?(.+?)"?$/i.exec(contentDisposition);
         if (matches && matches[1]) {
@@ -474,7 +530,7 @@ export default function SyncPegawaiPage() {
       Swal.fire({
         icon: 'success',
         title: 'Berhasil',
-        text: 'File CSV berhasil diunduh',
+        text: successLabel,
         timer: 2000,
         showConfirmButton: false,
       });
@@ -482,8 +538,10 @@ export default function SyncPegawaiPage() {
       Swal.fire({
         icon: 'error',
         title: 'Error',
-        text: err.message || 'Gagal mengunduh CSV',
+        text: err.message || 'Gagal mengunduh laporan',
       });
+    } finally {
+      setDownloadingType(null);
     }
   };
 
@@ -531,8 +589,34 @@ export default function SyncPegawaiPage() {
     }
   };
 
+  const activeMovements: EmployeeMovement[] | null =
+    result?.movements ?? lastSync?.movements ?? null;
+  const activeMovementSummary: MovementSummary | null =
+    result?.movementSummary ?? lastSync?.movementSummary ?? null;
+
+  const filteredMovements = (activeMovements || []).filter((m) => {
+    if (movementFilter !== 'ALL' && m.movementType !== movementFilter) {
+      return false;
+    }
+    const q = movementSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      m.nip.toLowerCase().includes(q) ||
+      (m.name || '').toLowerCase().includes(q) ||
+      (m.oldJabatan || '').toLowerCase().includes(q) ||
+      (m.oldUnit || '').toLowerCase().includes(q) ||
+      (m.newJabatan || '').toLowerCase().includes(q) ||
+      (m.newUnit || '').toLowerCase().includes(q) ||
+      (m.reason || '').toLowerCase().includes(q)
+    );
+  });
+
+  const visibleMovements = showAllMovements
+    ? filteredMovements
+    : filteredMovements.slice(0, 100);
+
   return (
-    <div className="max-w-4xl mx-auto p-4 sm:p-6 lg:p-8">
+    <div className="max-w-6xl mx-auto p-4 sm:p-6 lg:p-8">
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Sinkronisasi Data Pegawai</h1>
         <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
@@ -547,6 +631,10 @@ export default function SyncPegawaiPage() {
             onClick={() => {
               setActiveTab('SK');
               setResult(null);
+              setLastSync(null);
+              setMovementFilter('ALL');
+              setMovementSearch('');
+              setShowAllMovements(false);
             }}
             className={`
               whitespace-nowrap py-4 px-1 border-b-2 font-medium text-sm transition-colors
@@ -562,6 +650,10 @@ export default function SyncPegawaiPage() {
             onClick={() => {
               setActiveTab('ST');
               setResult(null);
+              setLastSync(null);
+              setMovementFilter('ALL');
+              setMovementSearch('');
+              setShowAllMovements(false);
             }}
             className={`
               whitespace-nowrap py-4 px-1 border-b-2 font-medium text-sm transition-colors
@@ -658,7 +750,7 @@ export default function SyncPegawaiPage() {
         {/* Last Sync Info & Action Buttons */}
         {lastSync && (
           <div className="mb-6 rounded-lg bg-gray-50 p-4 dark:bg-gray-800/50">
-            <div className="mb-3 flex items-center justify-between">
+            <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <p className="text-sm font-semibold text-gray-700 dark:text-gray-300">
                   Terakhir Sinkronisasi
@@ -673,14 +765,76 @@ export default function SyncPegawaiPage() {
                   {lastSync.synced_by && ` oleh ${lastSync.synced_by}`}
                 </p>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
+                {activeMovements !== null && (
+                  <>
+                    <Button
+                      onClick={() =>
+                        downloadSyncReport(
+                          'movements',
+                          'xlsx',
+                          `pergerakan-pegawai-${activeTab.toLowerCase()}.xlsx`,
+                          'File Excel pergerakan pegawai berhasil diunduh'
+                        )
+                      }
+                      size="sm"
+                      disabled={downloadingType !== null}
+                      className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                    >
+                      <DownloadIcon className="mr-1.5 h-3.5 w-3.5" />
+                      {downloadingType === 'movements-xlsx' ? 'Mengunduh...' : 'Excel Perubahan'}
+                    </Button>
+                    <Button
+                      onClick={() =>
+                        downloadSyncReport(
+                          'movements',
+                          'csv',
+                          `pergerakan-pegawai-${activeTab.toLowerCase()}.csv`,
+                          'File CSV pergerakan pegawai berhasil diunduh'
+                        )
+                      }
+                      size="sm"
+                      disabled={downloadingType !== null}
+                      className="text-xs bg-teal-600 hover:bg-teal-700 text-white"
+                    >
+                      <DownloadIcon className="mr-1.5 h-3.5 w-3.5" />
+                      {downloadingType === 'movements-csv' ? 'Mengunduh...' : 'CSV Perubahan'}
+                    </Button>
+                  </>
+                )}
+                {lastSync.log_file_json && (
+                  <Button
+                    onClick={() =>
+                      downloadSyncReport(
+                        'log',
+                        'json',
+                        `sync-log-${activeTab.toLowerCase()}.json`,
+                        'File Log JSON berhasil diunduh'
+                      )
+                    }
+                    size="sm"
+                    disabled={downloadingType !== null}
+                    className="text-xs bg-slate-600 hover:bg-slate-700 text-white"
+                  >
+                    <DownloadIcon className="mr-1.5 h-3.5 w-3.5" />
+                    {downloadingType === 'log-json' ? 'Mengunduh...' : 'Log JSON'}
+                  </Button>
+                )}
                 {lastSync.log_file_csv && (
                   <Button
-                    onClick={downloadLatestCsv}
+                    onClick={() =>
+                      downloadSyncReport(
+                        'unmatched',
+                        'csv',
+                        `unmatched-pegawai-${activeTab.toLowerCase()}.csv`,
+                        'File CSV Data Error berhasil diunduh'
+                      )
+                    }
                     size="sm"
+                    disabled={downloadingType !== null}
                     className="text-xs bg-green-600 hover:bg-green-700 text-white"
                   >
-                    Download CSV Terakhir
+                    {downloadingType === 'unmatched-csv' ? 'Mengunduh...' : 'CSV Data Error'}
                   </Button>
                 )}
                 <Button
@@ -792,6 +946,222 @@ export default function SyncPegawaiPage() {
                   ))}
                 </ul>
               </div>
+            )}
+          </div>
+        )}
+
+        {/* Employee Movement Report (Current Sync or Last Sync) */}
+        {!result && lastSync && lastSync.hasMovementTracking === false && (
+          <div className="mt-6 rounded-lg border border-dashed border-gray-300 bg-gray-50/70 p-4 text-xs text-gray-600 dark:border-gray-700 dark:bg-gray-800/40 dark:text-gray-400">
+            Riwayat pergerakan pegawai (awal → tujuan) belum tersedia untuk log sinkronisasi lama ini. Jalankan sinkronisasi berikutnya untuk mencatat perpindahan jabatan dan unit kerja.
+          </div>
+        )}
+
+        {activeMovements !== null && (
+          <div className="mt-6 rounded-lg border border-gray-200 bg-white p-5 shadow-sm dark:border-gray-700 dark:bg-gray-800">
+            <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-base font-semibold text-gray-900 dark:text-white">
+                    Riwayat Pergerakan Pegawai ({activeTab})
+                  </h3>
+                  <span className="rounded-full bg-brand-50 px-2.5 py-0.5 text-xs font-medium text-brand-700 dark:bg-brand-900/30 dark:text-brand-300">
+                    {result ? 'Hasil Sync Baru' : 'Dari Sync Terakhir'}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                  Perbandingan posisi pegawai sebelum dan sesudah sinkronisasi (awal → tujuan).
+                </p>
+              </div>
+            </div>
+
+            {/* Filter & Summary Pills */}
+            <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <button
+                type="button"
+                onClick={() => {
+                  setMovementFilter('ALL');
+                  setShowAllMovements(false);
+                }}
+                className={`rounded-lg border p-3 text-left transition-all ${
+                  movementFilter === 'ALL'
+                    ? 'border-gray-900 bg-gray-900 text-white dark:border-white dark:bg-white dark:text-gray-900'
+                    : 'border-gray-200 bg-gray-50 text-gray-700 hover:bg-gray-100 dark:border-gray-700 dark:bg-gray-900/30 dark:text-gray-300'
+                }`}
+              >
+                <p className="text-xs opacity-80">Semua Perubahan</p>
+                <p className="mt-0.5 text-xl font-bold">
+                  {(activeMovementSummary?.totalChanges ?? activeMovements.length).toLocaleString()}
+                </p>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMovementFilter('MUTASI');
+                  setShowAllMovements(false);
+                }}
+                className={`rounded-lg border p-3 text-left transition-all ${
+                  movementFilter === 'MUTASI'
+                    ? 'border-blue-600 bg-blue-600 text-white'
+                    : 'border-blue-200 bg-blue-50 text-blue-900 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-900/20 dark:text-blue-200'
+                }`}
+              >
+                <p className="text-xs opacity-80">Mutasi / Pindah</p>
+                <p className="mt-0.5 text-xl font-bold">
+                  {(activeMovementSummary?.totalMutasi ??
+                    activeMovements.filter((m) => m.movementType === 'MUTASI').length).toLocaleString()}
+                </p>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMovementFilter('MASUK_BARU');
+                  setShowAllMovements(false);
+                }}
+                className={`rounded-lg border p-3 text-left transition-all ${
+                  movementFilter === 'MASUK_BARU'
+                    ? 'border-emerald-600 bg-emerald-600 text-white'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-900/20 dark:text-emerald-200'
+                }`}
+              >
+                <p className="text-xs opacity-80">Masuk Baru</p>
+                <p className="mt-0.5 text-xl font-bold">
+                  {(activeMovementSummary?.totalMasukBaru ??
+                    activeMovements.filter((m) => m.movementType === 'MASUK_BARU').length).toLocaleString()}
+                </p>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMovementFilter('KELUAR');
+                  setShowAllMovements(false);
+                }}
+                className={`rounded-lg border p-3 text-left transition-all ${
+                  movementFilter === 'KELUAR'
+                    ? 'border-rose-600 bg-rose-600 text-white'
+                    : 'border-rose-200 bg-rose-50 text-rose-900 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-900/20 dark:text-rose-200'
+                }`}
+              >
+                <p className="text-xs opacity-80">Keluar / Nonaktif / Error</p>
+                <p className="mt-0.5 text-xl font-bold">
+                  {(activeMovementSummary?.totalKeluar ??
+                    activeMovements.filter((m) => m.movementType === 'KELUAR').length).toLocaleString()}
+                </p>
+              </button>
+            </div>
+
+            {/* Search bar */}
+            <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <input
+                type="text"
+                placeholder="Cari NIP, nama pegawai, jabatan, atau unit kerja..."
+                value={movementSearch}
+                onChange={(e) => {
+                  setMovementSearch(e.target.value);
+                  setShowAllMovements(false);
+                }}
+                className="w-full sm:max-w-md rounded-md border border-gray-300 px-3 py-1.5 text-sm shadow-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500 dark:border-gray-600 dark:bg-gray-700 dark:text-white"
+              />
+              <span className="text-xs text-gray-500 dark:text-gray-400">
+                Menampilkan {visibleMovements.length.toLocaleString()} dari {filteredMovements.length.toLocaleString()} data
+              </span>
+            </div>
+
+            {filteredMovements.length === 0 ? (
+              <div className="rounded-lg bg-gray-50 p-6 text-center text-sm text-gray-500 dark:bg-gray-900/30 dark:text-gray-400">
+                {activeMovements.length === 0
+                  ? 'Tidak ada perubahan posisi pegawai pada sinkronisasi ini (semua posisi tetap sama).'
+                  : 'Tidak ada data yang cocok dengan filter atau pencarian.'}
+              </div>
+            ) : (
+              <>
+                <div className="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
+                  <table className="min-w-full divide-y divide-gray-200 text-sm dark:divide-gray-700">
+                    <thead className="bg-gray-50 dark:bg-gray-900/50">
+                      <tr>
+                        <th className="px-3 py-2.5 text-left text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                          No
+                        </th>
+                        <th className="px-3 py-2.5 text-left text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                          Pegawai
+                        </th>
+                        <th className="px-3 py-2.5 text-left text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                          Jenis
+                        </th>
+                        <th className="px-3 py-2.5 text-left text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                          Posisi Awal (Sebelum)
+                        </th>
+                        <th className="px-2 py-2.5 text-center text-xs font-semibold text-gray-400">
+                          →
+                        </th>
+                        <th className="px-3 py-2.5 text-left text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                          Posisi Tujuan (Sesudah)
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-200 bg-white dark:divide-gray-700 dark:bg-gray-800">
+                      {visibleMovements.map((m, idx) => (
+                        <tr key={`${m.movementType}-${m.nip}-${idx}`} className="hover:bg-gray-50/70 dark:hover:bg-gray-700/30">
+                          <td className="px-3 py-2.5 align-top text-xs text-gray-500 dark:text-gray-400">
+                            {idx + 1}
+                          </td>
+                          <td className="px-3 py-2.5 align-top">
+                            <p className="font-medium text-gray-900 dark:text-white">{m.name || '-'}</p>
+                            <div className="mt-0.5 flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
+                              <span className="font-mono">{m.nip}</span>
+                              <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-700 dark:bg-gray-700 dark:text-gray-300">
+                                {m.role || 'PNS'}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5 align-top whitespace-nowrap">
+                            {m.movementType === 'MUTASI' && (
+                              <span className="inline-flex rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-semibold text-blue-800 dark:bg-blue-900/40 dark:text-blue-200">
+                                Mutasi
+                              </span>
+                            )}
+                            {m.movementType === 'MASUK_BARU' && (
+                              <span className="inline-flex rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200">
+                                Masuk Baru
+                              </span>
+                            )}
+                            {m.movementType === 'KELUAR' && (
+                              <span className="inline-flex rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-semibold text-rose-800 dark:bg-rose-900/40 dark:text-rose-200">
+                                Keluar
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 align-top">
+                            <p className="font-medium text-gray-800 dark:text-gray-200">{m.oldJabatan || '-'}</p>
+                            <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">{m.oldUnit || '-'}</p>
+                          </td>
+                          <td className="px-2 py-2.5 align-top text-center text-gray-400">
+                            →
+                          </td>
+                          <td className="px-3 py-2.5 align-top">
+                            <p className="font-medium text-gray-900 dark:text-white">{m.newJabatan || '-'}</p>
+                            <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">{m.newUnit || '-'}</p>
+                            {m.movementType === 'KELUAR' && m.reason && (
+                              <p className="mt-1 text-xs text-rose-600 dark:text-rose-400">{m.reason}</p>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {!showAllMovements && filteredMovements.length > 100 && (
+                  <div className="mt-3 text-center">
+                    <button
+                      type="button"
+                      onClick={() => setShowAllMovements(true)}
+                      className="text-xs font-medium text-brand-600 hover:underline dark:text-brand-400"
+                    >
+                      Tampilkan semua {filteredMovements.length.toLocaleString()} perubahan
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}

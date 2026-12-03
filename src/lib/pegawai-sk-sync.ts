@@ -4,6 +4,15 @@ import { writeFile, mkdir, readdir, readFile } from "fs/promises";
 import { join } from "path";
 import https from "https";
 import { saveSyncHistory } from "./pegawai-sync";
+import {
+  EmployeeMovement,
+  MovementSummary,
+  PositionHolderSnapshot,
+  computeEmployeeMovements,
+  restoreSnapshotMap,
+  snapshotPetaJabatanHolders,
+  summarizeMovements,
+} from "./sync-movements";
 
 const allowInsecureExternalApiTls =
   process.env.NODE_ENV !== 'production' &&
@@ -110,6 +119,16 @@ function getInactiveProfileReason(profileObj: any): string | null {
   return null;
 }
 
+function pushProfileFetchError(result: SyncResult, t: any, pData: any): void {
+  const code = pData?.code;
+  const msg = pData?.message || pData?.data?.message || "Data profil tidak valid atau tidak ditemukan";
+  result.errors.push({
+    nip: t.NIP,
+    name: t.nama_gelar || t.nama || "",
+    reason: `Gagal fetch Profil (Code: ${code}): ${msg}`,
+  });
+}
+
 // Function to normalize strings for better matching
 function normalizeSearchStr(str: string): string {
   if (!str) return "";
@@ -127,13 +146,41 @@ export interface SyncResult {
   unmatchedRecords: any[];
   inactiveRecords: any[];
   errors: any[];
+  movements?: EmployeeMovement[];
+  movementSummary?: MovementSummary;
   logFilePaths?: {
     json?: string;
+    csv?: string;
   };
   syncType?: string;
+  syncedBy?: string;
 }
 
 export type ProgressCallback = (msg: string, pct: number) => void;
+
+function finalizeSkMovements(
+  result: SyncResult,
+  beforeSnapshot: Map<string, PositionHolderSnapshot>,
+  afterSnapshot: Map<string, PositionHolderSnapshot>
+): PositionHolderSnapshot[] {
+  const movements = computeEmployeeMovements(beforeSnapshot, afterSnapshot, {
+    unmatched: result.unmatchedRecords.map((r: any) => ({
+      nip: r.nip,
+      jabatan: r.jabatanNama,
+      unit: r.unorNama,
+      reason: r.reason,
+    })),
+    errors: result.errors
+      .filter((e: any) => e && typeof e === "object" && e.nip)
+      .map((e: any) => ({
+        nip: e.nip,
+        reason: e.reason,
+      })),
+  });
+  result.movements = movements;
+  result.movementSummary = summarizeMovements(movements);
+  return Array.from(beforeSnapshot.values());
+}
 
 async function saveSkDataErrorRecords(records: UnmatchedRecord[], syncedBy?: string): Promise<void> {
   const client = await pool.connect();
@@ -218,7 +265,8 @@ async function saveSkDataErrorRecords(records: UnmatchedRecord[], syncedBy?: str
 
 export async function runSkSync(
   progress?: ProgressCallback,
-  saveLogs: boolean = true
+  saveLogs: boolean = true,
+  syncedBy?: string
 ): Promise<SyncResult> {
   const externalApiToken = process.env.EXTERNAL_SK_API_TOKEN;
   if (!externalApiToken) {
@@ -233,6 +281,7 @@ export async function runSkSync(
     inactiveRecords: [],
     errors: [],
     syncType: 'SK_PEGAWAI',
+    syncedBy,
   };
 
   const API_TIMEOUT = parseInt(process.env.EXTERNAL_API_TIMEOUT || "30000");
@@ -386,13 +435,7 @@ export async function runSkSync(
           };
         } else {
           // Track the failure so it isn't silently dropped from the total count
-          const code = pData?.code;
-          const msg = pData?.message || pData?.data?.message || "Data profil tidak valid atau tidak ditemukan";
-          result.errors.push({
-            nip: t.NIP,
-            name: t.nama_gelar || t.nama || "",
-            reason: `Gagal fetch Profil (Code: ${code}): ${msg}`
-          });
+          pushProfileFetchError(result, t, pData);
           return null;
         }
       } catch (err: any) {
@@ -432,8 +475,12 @@ export async function runSkSync(
     updateProgress("Melakukan update ke database...", 70);
 
     const client = await pool.connect();
+    let preSyncSnapshot: PositionHolderSnapshot[] = [];
     try {
       await client.query("BEGIN");
+
+      // Snapshot existing SK holders before clearing so we can track movements (awal -> tujuan)
+      const beforeSnapshot = await snapshotPetaJabatanHolders(client, "pejabat_sk");
 
       // Clear existing SK pejabat
       await client.query("UPDATE peta_jabatan SET pejabat_sk = '[]'::jsonb WHERE deleted_at IS NULL");
@@ -528,7 +575,9 @@ export async function runSkSync(
         console.error('[SYNC SK] Error setting default Sekjen:', sekjenError);
       }
 
+      const afterSnapshot = await snapshotPetaJabatanHolders(client, "pejabat_sk");
       await client.query("COMMIT");
+      preSyncSnapshot = finalizeSkMovements(result, beforeSnapshot, afterSnapshot);
       updateProgress("Update database selesai", 90);
     } catch (e: any) {
       await client.query("ROLLBACK");
@@ -539,7 +588,7 @@ export async function runSkSync(
     if (saveLogs) {
       updateProgress("Menyimpan log data error...", 93);
       try {
-        await saveSkDataErrorRecords(result.unmatchedRecords);
+        await saveSkDataErrorRecords(result.unmatchedRecords, syncedBy);
       } catch (err: any) {
         console.error('[SYNC SK] Failed to save data error records:', err);
         result.errors.push(`Gagal menyimpan data_error: ${err.message}`);
@@ -548,7 +597,7 @@ export async function runSkSync(
       updateProgress("Menyimpan log...", 95);
       await mkdir(logsPath, { recursive: true });
       const jsonPath = join(logsPath, `sync-sk-${timestamp}.json`);
-      await writeFile(jsonPath, JSON.stringify(result, null, 2));
+      await writeFile(jsonPath, JSON.stringify({ ...result, preSyncSnapshot }, null, 2));
       result.logFilePaths = { json: jsonPath };
     }
 
@@ -571,7 +620,8 @@ export async function runSkSync(
 
 export async function retrySkErrors(
   progress?: (msg: string, pct: number) => void,
-  saveLogs: boolean = true
+  saveLogs: boolean = true,
+  syncedBy?: string
 ): Promise<SyncResult> {
   const result: SyncResult = {
     totalFetched: 0,
@@ -581,6 +631,7 @@ export async function retrySkErrors(
     inactiveRecords: [],
     errors: [],
     syncType: 'SK_PEGAWAI', // Use SK_PEGAWAI so it appears as the latest sync in UI
+    syncedBy,
   };
 
   const API_TIMEOUT = parseInt(process.env.EXTERNAL_API_TIMEOUT || "30000");
@@ -599,6 +650,7 @@ export async function retrySkErrors(
   let prevTotalMatched = 0;
   let prevTotalInactive = 0;
   let prevUnmatchedRecords: any[] = [];
+  let prevPreSyncSnapshot: PositionHolderSnapshot[] | null = null;
 
   try {
     const files = await readdir(logsPath);
@@ -617,6 +669,9 @@ export async function retrySkErrors(
     prevTotalMatched = json.totalMatched || 0;
     prevTotalInactive = json.totalInactive || 0;
     prevUnmatchedRecords = json.unmatchedRecords || [];
+    if (Array.isArray(json.preSyncSnapshot)) {
+      prevPreSyncSnapshot = json.preSyncSnapshot;
+    }
 
     // Filter to only errors that are objects with 'nip' (ignoring any leftover strings if any)
     if (!json.errors || json.errors.length === 0) {
@@ -736,6 +791,7 @@ export async function retrySkErrors(
             _raw: { listData: t, profileData: pData.data }
           };
         } else {
+          pushProfileFetchError(result, t, pData);
           return null;
         }
       } catch (err: any) {
@@ -773,8 +829,13 @@ export async function retrySkErrors(
     updateProgress("Menyisipkan data retry ke database...", 70);
 
     const client = await pool.connect();
+    let preSyncSnapshot: PositionHolderSnapshot[] = [];
     try {
       await client.query("BEGIN");
+
+      const beforeSnapshot = prevPreSyncSnapshot
+        ? restoreSnapshotMap(prevPreSyncSnapshot)
+        : await snapshotPetaJabatanHolders(client, "pejabat_sk");
 
       const resPeta = await client.query(
         "SELECT id, nama_jabatan, unit_kerja, pejabat_sk FROM peta_jabatan WHERE deleted_at IS NULL"
@@ -860,7 +921,9 @@ export async function retrySkErrors(
         }
       } catch (err: any) { }
 
+      const afterSnapshot = await snapshotPetaJabatanHolders(client, "pejabat_sk");
       await client.query("COMMIT");
+      preSyncSnapshot = finalizeSkMovements(result, beforeSnapshot, afterSnapshot);
     } catch (dbError: any) {
       await client.query("ROLLBACK");
       throw new Error(`Database error during retry: ${dbError.message}`);
@@ -871,7 +934,7 @@ export async function retrySkErrors(
     if (saveLogs) {
       updateProgress("Menyimpan log data error...", 93);
       try {
-        await saveSkDataErrorRecords(result.unmatchedRecords);
+        await saveSkDataErrorRecords(result.unmatchedRecords, syncedBy);
       } catch (err: any) {
         console.error('[SYNC SK] Failed to save data error records:', err);
         result.errors.push(`Gagal menyimpan data_error: ${err.message}`);
@@ -881,7 +944,7 @@ export async function retrySkErrors(
       await mkdir(logsPath, { recursive: true });
       // Menyamakan nama file agar sorting kronologis berjalan sempurna
       const jsonPath = join(logsPath, `sync-sk-${timestamp}.json`);
-      await writeFile(jsonPath, JSON.stringify(result, null, 2));
+      await writeFile(jsonPath, JSON.stringify({ ...result, preSyncSnapshot }, null, 2));
       result.logFilePaths = { json: jsonPath };
     }
 

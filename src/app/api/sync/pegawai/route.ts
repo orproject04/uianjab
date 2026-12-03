@@ -34,6 +34,8 @@ export async function POST(req: NextRequest) {
         totalUnmatched: result.unmatchedRecords.length,
         totalInactive: result.totalInactive,
         errors: result.errors,
+        movements: result.movements || [],
+        movementSummary: result.movementSummary || null,
         logFilePaths: result.logFilePaths,
       },
     });
@@ -97,6 +99,8 @@ export async function GET(req: NextRequest) {
               totalUnmatched: syncResult.unmatchedRecords.length,
               totalInactive: syncResult.totalInactive,
               errors: syncResult.errors,
+              movements: syncResult.movements || [],
+              movementSummary: syncResult.movementSummary || null,
               logFilePaths: syncResult.logFilePaths,
             },
           });

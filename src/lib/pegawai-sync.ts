@@ -3,6 +3,13 @@ import pool from "./db";
 import { writeFile, mkdir } from "fs/promises";
 import { join } from "path";
 import https from "https";
+import {
+  EmployeeMovement,
+  MovementSummary,
+  computeEmployeeMovements,
+  snapshotPetaJabatanHolders,
+  summarizeMovements,
+} from "./sync-movements";
 
 const allowInsecureExternalApiTls =
   process.env.NODE_ENV !== 'production' &&
@@ -93,7 +100,9 @@ export interface SyncResult {
   totalInactive: number; // Pegawai dengan status != ACTIVE
   unmatchedRecords: UnmatchedRecord[];
   inactiveRecords: UnmatchedRecord[]; // Pegawai tidak aktif
-  errors: string[];
+  errors: any[];
+  movements?: EmployeeMovement[];
+  movementSummary?: MovementSummary;
   logFilePaths?: {
     json?: string;
     csv?: string;
@@ -401,8 +410,10 @@ export async function syncPegawaiToPetaJabatan(
   };
 
   try {
-    // Step 1: Clear existing nama_pejabat
-    if (onProgress) onProgress(0, 100, 'Menghapus data pegawai lama...');
+    // Step 1: Snapshot existing ST holders before clearing, so we can track movements
+    if (onProgress) onProgress(0, 100, 'Mengambil snapshot data pegawai lama...');
+    const beforeSnapshot = await snapshotPetaJabatanHolders(pool, 'pejabat_st');
+    if (onProgress) onProgress(2, 100, 'Menghapus data pegawai lama...');
     await clearAllNamaPejabat(syncedBy);
     if (onProgress) onProgress(5, 100, 'Data lama berhasil dihapus');
 
@@ -561,7 +572,26 @@ export async function syncPegawaiToPetaJabatan(
       // Don't throw - continue with sync
     }
 
-    // Step 6: Write unmatched and inactive records to log file
+    // Step 5.6: Compute employee movements (awal -> tujuan)
+    if (onProgress) onProgress(92, 100, 'Menghitung pergerakan pegawai...');
+    const afterSnapshot = await snapshotPetaJabatanHolders(pool, 'pejabat_st');
+    result.movements = computeEmployeeMovements(beforeSnapshot, afterSnapshot, {
+      unmatched: result.unmatchedRecords.map((r) => ({
+        nip: r.nip,
+        jabatan: r.jabatan_name,
+        unit: r.unit_organisasi_name,
+        reason: r.reason,
+      })),
+      inactive: result.inactiveRecords.map((r) => ({
+        nip: r.nip,
+        jabatan: r.jabatan_name,
+        unit: r.unit_organisasi_name,
+        reason: r.reason,
+      })),
+    });
+    result.movementSummary = summarizeMovements(result.movements);
+
+    // Step 6: Write unmatched and inactive records to log file & data_error
     const combinedRecords = [...result.unmatchedRecords, ...result.inactiveRecords];
     if (onProgress) onProgress(92, 100, 'Menyimpan data error...');
     try {
@@ -571,10 +601,49 @@ export async function syncPegawaiToPetaJabatan(
       result.errors.push(`Gagal menyimpan data_error: ${saveDataError.message}`);
     }
 
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+    result.logFilePaths = {};
+
     if (combinedRecords.length > 0) {
       if (onProgress) onProgress(93, 100, 'Menulis log records...');
-      const logPaths = await writeUnmatchedLog(combinedRecords);
-      result.logFilePaths = logPaths;
+      const logPaths = await writeUnmatchedLog(combinedRecords, timestamp);
+      if (logPaths.csv) {
+        result.logFilePaths.csv = logPaths.csv;
+      }
+      if (logPaths.json) {
+        result.logFilePaths.json = logPaths.json;
+      }
+    }
+
+    // Always write full ST sync log JSON (includes movements & movementSummary)
+    try {
+      const storageDir = getStLogsDir();
+      await mkdir(storageDir, { recursive: true });
+      const stJsonPath = join(storageDir, `sync-st-${timestamp}.json`);
+      await writeFile(
+        stJsonPath,
+        JSON.stringify(
+          {
+            timestamp: new Date().toISOString(),
+            syncType: 'pegawai',
+            syncedBy: result.syncedBy || null,
+            totalFetched: result.totalFetched,
+            totalMatched: result.totalMatched,
+            totalInactive: result.totalInactive,
+            movementSummary: result.movementSummary,
+            movements: result.movements,
+            unmatchedRecords: result.unmatchedRecords,
+            inactiveRecords: result.inactiveRecords,
+            errors: result.errors,
+          },
+          null,
+          2
+        ),
+        'utf-8'
+      );
+      result.logFilePaths.json = stJsonPath;
+    } catch (stLogErr: any) {
+      console.error('[SYNC] Failed to write full ST sync JSON log:', stLogErr);
     }
 
     // Step 7: Save to sync history database
@@ -595,17 +664,24 @@ export async function syncPegawaiToPetaJabatan(
   return result;
 }
 
+function getStLogsDir(): string {
+  return process.env.SYNC_LOGS_DIR
+    ? process.env.SYNC_LOGS_DIR
+    : join(process.cwd(), 'storage', 'sync-logs', 'st');
+}
+
 /**
  * Write unmatched records to log file
  */
-async function writeUnmatchedLog(records: UnmatchedRecord[]): Promise<{ json?: string; csv?: string }> {
+async function writeUnmatchedLog(
+  records: UnmatchedRecord[],
+  customTimestamp?: string
+): Promise<{ json?: string; csv?: string }> {
   const result: { json?: string; csv?: string } = {};
 
   try {
     // Allow overriding storage directory via env var (absolute path recommended for AWS)
-    const storageDir = process.env.SYNC_LOGS_DIR
-      ? process.env.SYNC_LOGS_DIR
-      : join(process.cwd(), 'storage', 'sync-logs', 'st');
+    const storageDir = getStLogsDir();
 
     // Create directory if not exists
     try {
@@ -619,7 +695,7 @@ async function writeUnmatchedLog(records: UnmatchedRecord[]): Promise<{ json?: s
       throw new Error(`Cannot create log directory: ${mkdirError.message}`);
     }
 
-    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const timestamp = customTimestamp || new Date().toISOString().replace(/[:.]/g, '-');
     const filename = `unmatched-pegawai-${timestamp}.json`;
     const filepath = join(storageDir, filename);
 

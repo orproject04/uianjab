@@ -23,7 +23,7 @@ export async function POST(req: NextRequest) {
     }
 
     // Start sync process
-    const result = await runSkSync();
+    const result = await runSkSync(undefined, true, user.email || user.full_name || user.id);
     
     const response = NextResponse.json({
       ok: true,
@@ -34,6 +34,8 @@ export async function POST(req: NextRequest) {
         totalUnmatched: result.unmatchedRecords.length,
         totalInactive: result.totalInactive,
         errors: result.errors,
+        movements: result.movements || [],
+        movementSummary: result.movementSummary || null,
         logFilePaths: result.logFilePaths,
       },
     });
@@ -83,7 +85,7 @@ export async function GET(req: NextRequest) {
             });
             
             controller.enqueue(encoder.encode(`data: ${data}\n\n`));
-          });
+          }, true, user?.email || user?.full_name || user?.id);
           
           // Send completion message with result
           const finalData = JSON.stringify({
@@ -97,6 +99,8 @@ export async function GET(req: NextRequest) {
               totalUnmatched: syncResult.unmatchedRecords.length,
               totalInactive: syncResult.totalInactive,
               errors: syncResult.errors,
+              movements: syncResult.movements || [],
+              movementSummary: syncResult.movementSummary || null,
               logFilePaths: syncResult.logFilePaths,
             },
           });
