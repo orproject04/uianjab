@@ -7,6 +7,8 @@ import Select from "react-select";
 import { useMe } from "@/context/MeContext";
 import { useSotk } from "@/context/SotkContext";
 import * as XLSX from "xlsx-js-style";
+import Swal from "sweetalert2";
+import { showSaveSuccess } from "@/components/form/SaveAllButton";
 import {
     BarChart,
     Bar,
@@ -124,6 +126,7 @@ export default function DashboardPage() {
     // We keep string here to allow empty-string during editing (so leading zero can be removed on focus)
     const [overrides, setOverrides] = useState<Record<string, string | number>>({});
     const [unsavedChanges, setUnsavedChanges] = useState(false);
+    const [savingOverrides, setSavingOverrides] = useState(false);
     const itemsPerPage = 100;
 
     // Filters
@@ -206,9 +209,14 @@ export default function DashboardPage() {
         loadData(true).catch(() => { });
     }, [meLoading]);
 
-    async function loadData(forceNoCache: boolean = false): Promise<DashboardData | null> {
-        setLoading(true);
-        setError(null);
+    async function loadData(forceNoCache: boolean = false, options?: { silent?: boolean }): Promise<DashboardData | null> {
+        const silent = !!options?.silent;
+        if (!silent) {
+            setLoading(true);
+            setError(null);
+        }
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 30000);
         try {
             const params = new URLSearchParams();
             if (selectedBiro?.value) params.append("biro", selectedBiro.value);
@@ -219,7 +227,11 @@ export default function DashboardPage() {
             if (activeVersion) params.append("versi_id", activeVersion);
 
             const url = `/api/dashboard/jabatan?${params.toString()}`;
-            const res = await apiFetch(url, forceNoCache ? { cache: 'no-store' } : undefined);
+            const fetchInit: RequestInit = {
+                signal: controller.signal,
+                ...(forceNoCache ? { cache: 'no-store' } : {}),
+            };
+            const res = await apiFetch(url, fetchInit);
             if (!res.ok) {
                 const j = await res.json().catch(() => null as any);
                 const msg = j?.error || j?.message || `Failed to fetch dashboard data (${res.status})`;
@@ -230,9 +242,18 @@ export default function DashboardPage() {
             lastFetchUrlRef.current = url;
             return json;
         } catch (e: any) {
-            setError(e.message || "Gagal memuat data");
+            const msg = e?.name === 'AbortError'
+                ? "Permintaan melebihi batas waktu (timeout). Silakan coba lagi."
+                : (e?.message || "Gagal memuat data");
+            if (silent) {
+                throw new Error(msg);
+            }
+            setError(msg);
         } finally {
-            setLoading(false);
+            clearTimeout(timer);
+            if (!silent) {
+                setLoading(false);
+            }
         }
         return null;
     }
@@ -305,6 +326,8 @@ export default function DashboardPage() {
 
     // Handler to save overrides: collect overrides entries and call API
     async function handleSaveOverrides() {
+        if (savingOverrides) return;
+        setSavingOverrides(true);
         try {
             // Merge bezetting|||... and kebutuhan|||... entries per (nama_jabatan, unit_kerja)
             const mergedMap: Record<string, { nama_jabatan: string; unit_kerja: string; kebutuhan_khusus: number; bezetting_input: number }> = {};
@@ -341,17 +364,27 @@ export default function DashboardPage() {
             }
             const edits = Object.values(mergedMap);
             if (!edits.length) return;
-            // send to API
             // Prevent automatic effects from reloading data while we perform a controlled reload
             skipNextLoadRef.current = true;
             const res = await saveOverridesApi(edits, activeVersion);
             const j = await res.json().catch(() => ({}));
-            if (!res.ok || j?.error) throw new Error(j?.error || `HTTP ${res.status}`);
-            const newData = await loadData(true);
+            if (!res.ok || j?.error) throw new Error(j?.error || `Gagal menyimpan (HTTP ${res.status})`);
+            await loadData(true, { silent: true });
             setOverrides({});
             setUnsavedChanges(false);
+            await showSaveSuccess("Tersimpan", `${edits.length} kebutuhan fungsional berhasil disimpan.`);
         } catch (err: any) {
             console.error('Gagal menyimpan overrides:', err);
+            const msg = err?.name === 'AbortError'
+                ? "Permintaan melebihi batas waktu (timeout). Silakan coba lagi."
+                : (err?.message || "Terjadi kesalahan saat menyimpan kebutuhan.");
+            await Swal.fire({
+                icon: "error",
+                title: "Gagal Menyimpan",
+                text: msg,
+            });
+        } finally {
+            setSavingOverrides(false);
         }
     }
 
@@ -2207,11 +2240,16 @@ export default function DashboardPage() {
                                     className="flex-1 sm:w-80 px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg text-sm bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200"
                                 />
                                 <button
+                                    type="button"
+                                    disabled={savingOverrides}
                                     onClick={() => { if (unsavedChanges) handleSaveOverrides(); else handlePrintTotalJabatan(); }}
-                                    className={`px-3 py-2 rounded-lg text-sm transition-colors flex-shrink-0 ${unsavedChanges ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'bg-brand-600 text-white hover:bg-brand-700'}`}
-                                    title={unsavedChanges ? 'Simpan perubahan' : 'Print tabel Total Jabatan'}
+                                    className={`inline-flex items-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors flex-shrink-0 disabled:opacity-60 disabled:cursor-not-allowed ${unsavedChanges || savingOverrides ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'bg-brand-600 text-white hover:bg-brand-700'}`}
+                                    title={savingOverrides ? 'Menyimpan perubahan...' : (unsavedChanges ? 'Simpan perubahan' : 'Print tabel Total Jabatan')}
                                 >
-                                    {unsavedChanges ? 'Simpan' : 'Print'}
+                                    {savingOverrides && (
+                                        <span className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                                    )}
+                                    <span>{savingOverrides ? 'Menyimpan...' : (unsavedChanges ? 'Simpan' : 'Print')}</span>
                                 </button>
                             </div>
                         </div>
@@ -2343,7 +2381,8 @@ export default function DashboardPage() {
                                                             type="text"
                                                             inputMode="numeric"
                                                             pattern="[0-9]*"
-                                                            className="w-28 text-center rounded border px-2 py-1 text-sm"
+                                                            disabled={savingOverrides}
+                                                            className="w-28 text-center rounded border px-2 py-1 text-sm disabled:opacity-50 disabled:bg-gray-100 dark:disabled:bg-gray-700"
                                                             value={displayed}
                                                             onFocus={() => {
                                                                 // if current displayed value is '0', clear it so typing '12' doesn't produce '012'
@@ -2953,14 +2992,21 @@ export default function DashboardPage() {
     );
 }
 
-// Save overrides to server
+// Save overrides to server with timeout guard
 async function saveOverridesApi(payload: Array<{ nama_jabatan: string; unit_kerja: string; kebutuhan_khusus: number; bezetting_input: number }>, versi_id?: string) {
-    const res = await apiFetch('/api/dashboard/jabatan/overrides', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ edits: payload, versi_id })
-    });
-    return res;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25000);
+    try {
+        const res = await apiFetch('/api/dashboard/jabatan/overrides', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ edits: payload, versi_id }),
+            signal: controller.signal,
+        });
+        return res;
+    } finally {
+        clearTimeout(timer);
+    }
 }
 
 async function saveDataErrorSuggestionsApi(payload: Array<{ id: number; saran_perbaikan: string }>) {
