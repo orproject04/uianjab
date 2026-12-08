@@ -9,25 +9,10 @@ from docx.oxml.ns import qn
 # -------------------- UTIL --------------------
 
 def clean(text: str) -> str:
-    # Samakan dengan versi Anda (hapus BEL \u0007, CR, TAB, VT, FF)
-    return re.sub(r'[\u0007\r\t\x0b\x0c]', '', (text or '')).strip()
-
-def is_list_paragraph(p) -> bool:
-    """
-    Deteksi bullet/numbering tanpa COM:
-    Cek keberadaan w:numPr pada w:pPr.
-    """
-    try:
-        pPr = p._p.pPr
-        if pPr is None:
-            return False
-        numPr = pPr.find(qn('w:numPr'))
-        return numPr is not None
-    except Exception:
-        return False
-
-def para_text(p) -> str:
-    return clean(p.text)
+    # Samakan dengan versi Anda (hapus BEL \u0007, CR, VT, FF) dan rapikan tab/spasi ganda
+    s = re.sub(r'[\u0007\r\x0b\x0c]', '', (text or ''))
+    s = re.sub(r'[ \t]+', ' ', s)
+    return s.strip()
 
 def cell_text(cell) -> str:
     # .text sudah gabungkan semua paragraph
@@ -63,8 +48,13 @@ def iter_block_items(doc):
 
 # ====== Helper kecil yang sering dipakai ======
 def para_text(p):
-    """Gabungkan text semua runs pada paragraph."""
-    return "".join(r.text or "" for r in p.runs) if p is not None else ""
+    """Gabungkan text semua runs pada paragraph dan bersihkan tab/karakter kontrol."""
+    if p is None:
+        return ""
+    raw = "".join(r.text or "" for r in p.runs)
+    if not raw:
+        raw = p.text or ""
+    return clean(raw)
 
 def is_list_paragraph(p) -> bool:
     """Kembalikan True bila paragraph punya numPr (list/numbering Word)."""
@@ -421,15 +411,51 @@ def read_doc(file_path):
 
 # -------------------- EXTRACTORS (preserve JSON shape) --------------------
 
-def extract_line_value(label, lines):
+def _extract_table_kv_value(row):
+    """Ambil nilai dari baris tabel key-value (mendukung 2, 3, atau >=4 kolom)."""
+    cells = [clean(c.text) for c in row.cells]
+    if len(cells) >= 4:
+        return cells[3] or (cells[2] if cells[2] != ":" else "")
+    if len(cells) == 3:
+        return cells[2] or (cells[1] if cells[1] != ":" else "")
+    if len(cells) == 2:
+        return cells[1]
+    return ""
+
+def _is_header_meta_table(tbl) -> bool:
+    """True jika tabel adalah blok metadata awal (Nama/Kode/Unit Kerja), bukan Korelasi Jabatan."""
+    if not tbl.rows:
+        return False
+    hdr = table_header_cells(tbl)
+    if any("dalam hal" in h or "unit kerja/instansi" in h for h in hdr):
+        return False
+    sample_text = " ".join(clean(c.text) for r in tbl.rows[:12] for c in r.cells[:2]).upper()
+    return any(k in sample_text for k in ("NAMA JABATAN", "KODE JABATAN", "UNIT KERJA", "JPT UTAMA", "JPT MADYA"))
+
+def extract_line_value(label, lines, doc=None):
     for line in lines:
-        if label in line:
-            parts = line.split(":")
+        if label.upper() in line.upper():
+            parts = line.split(":", 1)
             if len(parts) >= 2:
-                return parts[1].strip()
+                val = clean(parts[1])
+                if val:
+                    return val
+    if doc is not None:
+        lbl_up = label.upper()
+        for tbl in doc.tables:
+            if not _is_header_meta_table(tbl):
+                continue
+            for row in tbl.rows:
+                if len(row.cells) < 2:
+                    continue
+                head_txt = " ".join(clean(c.text) for c in row.cells[:2]).upper()
+                if lbl_up in head_txt:
+                    val = _extract_table_kv_value(row)
+                    if val:
+                        return val
     return "---"
 
-def extract_unit_kerja(lines):
+def extract_unit_kerja(lines, doc=None):
     unit_kerja = {
         "JPT Utama": "---", "JPT Madya": "---", "JPT Pratama": "---",
         "Administrator": "---", "Pengawas": "---", "Pelaksana": "---",
@@ -445,8 +471,27 @@ def extract_unit_kerja(lines):
                 break
             for key in unit_kerja:
                 if key.upper() in line.upper():
-                    value = line.split(":")[-1].strip()
-                    unit_kerja[key] = value
+                    value = clean(line.split(":")[-1])
+                    if value:
+                        unit_kerja[key] = value
+
+    if doc is not None and all(v == "---" for v in unit_kerja.values()):
+        for tbl in doc.tables:
+            if not _is_header_meta_table(tbl):
+                continue
+            matched_any = False
+            for row in tbl.rows:
+                if len(row.cells) < 2:
+                    continue
+                label_area = " ".join(clean(c.text) for c in row.cells[:-1]).upper()
+                for key in unit_kerja:
+                    if key.upper() in label_area:
+                        val = _extract_table_kv_value(row)
+                        if val:
+                            unit_kerja[key] = val
+                            matched_any = True
+            if matched_any:
+                break
     return unit_kerja
 
 def extract_block(start_marker, end_marker, lines):
@@ -521,6 +566,19 @@ def extract_kualifikasi(doc):
         "pengalaman kerja",
     )
 
+    def _row_label_and_value(row):
+        """
+        Mendukung tabel KUALIFIKASI 3 kolom ([label, ':', val]) maupun
+        4 kolom ([huruf/tag, label, ':', val] seperti hasil export Pandawa).
+        """
+        if len(row.cells) >= 4:
+            c0 = tidy(row.cells[0].text).lower()
+            c1 = tidy(row.cells[1].text).lower()
+            if c1 and any(lab in c1 for lab in (*LABELS_FOR_SCORE, "pendidikan dan pelatihan")):
+                return c1, row.cells[3]
+            return c0, row.cells[2]
+        return tidy(row.cells[0].text).lower(), row.cells[2]
+
     def table_score(tbl):
         if len(tbl.rows) < 3:  # longgar: kadang >6, kadang <6
             return -1
@@ -528,7 +586,7 @@ def extract_kualifikasi(doc):
         probe = min(6, len(tbl.rows))
         if any(len(r.cells) < 3 for r in tbl.rows[:probe]):
             return -1
-        labels = [tidy(r.cells[0].text).lower() for r in tbl.rows[:probe]]
+        labels = [_row_label_and_value(r)[0] for r in tbl.rows[:probe]]
         return sum(any(lab in x for lab in LABELS_FOR_SCORE) for x in labels)
 
     candidate = None
@@ -546,16 +604,16 @@ def extract_kualifikasi(doc):
     def match_any(label_low: str, aliases: tuple[str, ...]) -> bool:
         return any(a in label_low for a in aliases)
 
-    # mapping per baris berdasarkan isi kolom-1
+    # mapping per baris berdasarkan isi kolom label
     for row in candidate.rows:
         if len(row.cells) < 3:
             continue
-        c1_low = tidy(row.cells[0].text).lower()
+        c1_low, val_cell = _row_label_and_value(row)
         # Skip baris header "Pendidikan dan Pelatihan"
         if "pendidikan dan pelatihan" in c1_low:
             continue
 
-        val_items = cell_to_list(row.cells[2])
+        val_items = cell_to_list(val_cell)
         if not val_items:
             continue
 
@@ -579,16 +637,22 @@ def extract_kualifikasi(doc):
 
 def extract_bullet_marked_text_cell(cell) -> str:
     """
-    Replikasi versi COM:
-    - Jika paragraf ber-numbering/bullet → prefix '|||'
-    - Jika bukan → langsung gabung.
+    Replikasi versi COM + dukungan daftar berbasis teks biasa pada .docx:
+    - Jika paragraf ber-numbering/bullet XML ATAU diawali penanda list ('a)', '1.', '•', '-') -> prefix '|||'
+    - Jika bukan -> langsung gabung.
     """
     chunks = []
     for p in cell.paragraphs:
         t = para_text(p)
         if not t:
             continue
-        if is_list_paragraph(p):
+        looks_like_list = bool(
+            is_list_paragraph(p)
+            or ALPHA_PREFIX.match(t)
+            or DECIMAL_PREFIX.match(t)
+            or BULLET_LIKE.match(t)
+        )
+        if looks_like_list:
             chunks.append(f"|||{t}")
         else:
             chunks.append(t)
@@ -834,6 +898,18 @@ def extract_tugas_pokok(doc):
         if ("uraian tugas" in headers) and ("hasil kerja" in headers):
             uraian_idx = headers.index("uraian tugas")
             hasil_idx  = headers.index("hasil kerja")
+            jumlah_idx = next((i for i, h in enumerate(headers) if "jumlah hasil" in h), None)
+            waktu_pen_idx = next((i for i, h in enumerate(headers) if "waktu penyelesaian" in h), None)
+            waktu_eff_idx = next((i for i, h in enumerate(headers) if "waktu efektif" in h), None)
+            keb_idx = next((i for i, h in enumerate(headers) if "kebutuhan" in h), None)
+
+            def _abk_cell_val(cell_idx):
+                if cell_idx is None or cell_idx >= len(cells):
+                    return ""
+                val = clean(cells[cell_idx].text)
+                if is_placeholder(val):
+                    return ""
+                return val
 
             # iterasi baris isi
             for r in table.rows[1:]:
@@ -872,10 +948,10 @@ def extract_tugas_pokok(doc):
                         "deskripsi": norm_desc,
                         "detail_uraian_tugas": detail_uraian,
                         "hasil_kerja": hasil_items,
-                        "jumlah_hasil": "",
-                        "waktu_penyelesaian_(jam)": "",
-                        "waktu_efektif": "",
-                        "kebutuhan_pegawai": ""
+                        "jumlah_hasil": _abk_cell_val(jumlah_idx),
+                        "waktu_penyelesaian_(jam)": _abk_cell_val(waktu_pen_idx),
+                        "waktu_efektif": _abk_cell_val(waktu_eff_idx),
+                        "kebutuhan_pegawai": _abk_cell_val(keb_idx)
                     }
                 })
 
@@ -991,11 +1067,12 @@ def extract_perangkat_kerja(doc):
         print(f"❌ Gagal ekstrak perangkat kerja: {e}")
     return perangkat_list
 
-def extract_table_after_heading(doc, heading_keywords=("tanggung jawab",), required_headers=("no.", "uraian")):
+def extract_table_after_heading(doc, heading_keywords=("tanggung jawab",), required_headers=("no", "uraian")):
     """
     Util umum: cari heading paragraf (contains any keyword), ambil tabel pertama setelahnya
-    yang headernya mengandung required_headers.
+    yang headernya mengandung required_headers (mengabaikan titik akhir seperti 'NO.').
     """
+    req_norm = [h.strip().rstrip(".").lower() for h in required_headers]
     seen_heading = False
     for kind, obj in iter_block_items(doc):
         if kind == "p":
@@ -1004,14 +1081,15 @@ def extract_table_after_heading(doc, heading_keywords=("tanggung jawab",), requi
                 seen_heading = True
         elif kind == "t" and seen_heading:
             headers = table_header_cells(obj)
-            if all(h in headers for h in required_headers):
+            headers_norm = [h.strip().rstrip(".").lower() for h in headers]
+            if all(h in headers_norm for h in req_norm):
                 return obj
             # kalau tabel pertama tidak cocok, lanjut cari tabel berikutnya sampai cocok
     return None
 
 def extract_tanggung_jawab(doc):
     tanggung_list = []
-    table = extract_table_after_heading(doc, ("tanggung jawab",), ("no.", "uraian"))
+    table = extract_table_after_heading(doc, ("tanggung jawab",), ("no", "uraian"))
     if not table:
         return tanggung_list
     headers = table_header_cells(table)
@@ -1027,7 +1105,7 @@ def extract_tanggung_jawab(doc):
 
 def extract_wewenang(doc):
     wewenang_list = []
-    table = extract_table_after_heading(doc, ("wewenang",), ("no.", "uraian"))
+    table = extract_table_after_heading(doc, ("wewenang",), ("no", "uraian"))
     if not table:
         return wewenang_list
     headers = table_header_cells(table)
@@ -1363,10 +1441,18 @@ def extract_prestasi_dan_kelas(doc):
     kelas = "---"
     for i, line in enumerate(lines):
         lower = line.lower().strip()
-        if "prestasi yang diharapkan" in lower and i + 1 < len(lines):
-            prestasi = lines[i + 1].strip()
-        elif "kelas jabatan" in lower and i + 1 < len(lines):
-            kelas = lines[i + 1].strip()
+        if "prestasi yang diharapkan" in lower or "prestasi kerja yang diharapkan" in lower:
+            after_colon = line.split(":", 1)[1].strip() if ":" in line else ""
+            if after_colon:
+                prestasi = after_colon
+            elif i + 1 < len(lines):
+                prestasi = lines[i + 1].strip()
+        elif "kelas jabatan" in lower:
+            after_colon = line.split(":", 1)[1].strip() if ":" in line else ""
+            if after_colon:
+                kelas = after_colon
+            elif i + 1 < len(lines):
+                kelas = lines[i + 1].strip()
     return prestasi, kelas
 
 # -------------------- ORKESTRATOR --------------------
@@ -1383,9 +1469,9 @@ def extract_info(file_path):
     prestasi, kelas = extract_prestasi_dan_kelas(doc)
     return {
         "file": os.path.basename(file_path),
-        "nama_jabatan": extract_line_value("NAMA JABATAN", lines),
-        "kode_jabatan": extract_line_value("KODE JABATAN", lines),
-        "unit_kerja": extract_unit_kerja(lines),
+        "nama_jabatan": extract_line_value("NAMA JABATAN", lines, doc),
+        "kode_jabatan": extract_line_value("KODE JABATAN", lines, doc),
+        "unit_kerja": extract_unit_kerja(lines, doc),
         "ikhtisar_jabatan": extract_block("IKHTISAR JABATAN", "KUALIFIKASI JABATAN", lines),
         "kualifikasi_jabatan": extract_kualifikasi(doc),
         "tugas_pokok": extract_tugas_pokok(doc),

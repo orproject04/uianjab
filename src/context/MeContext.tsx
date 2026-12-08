@@ -59,7 +59,7 @@ export function MeProvider({ children }: { children: React.ReactNode }) {
     // Gunakan BroadcastChannel untuk sinkronisasi login/logout antar tab
     useEffect(() => {
         const channel = new BroadcastChannel('auth_channel');
-        
+
         channel.onmessage = (event) => {
             if (event.data === 'login' || event.data === 'logout') {
                 load(); // Reload user info

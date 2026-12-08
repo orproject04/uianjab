@@ -20,7 +20,7 @@ interface SotkContextType {
 
 const SotkContext = createContext<SotkContextType | undefined>(undefined);
 
-export const SotkProvider: React.FC<{children: React.ReactNode}> = ({children}) => {
+export const SotkProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     const [activeVersion, setActiveVersion] = useState("AKTIF");
     const [versions, setVersions] = useState<Versi[]>([]);
     const [loadingVersions, setLoadingVersions] = useState(false);
@@ -51,11 +51,11 @@ export const SotkProvider: React.FC<{children: React.ReactNode}> = ({children}) 
 
     return (
         <SotkContext.Provider value={{
-            activeVersion, 
-            setActiveVersion, 
-            versions, 
-            setVersions, 
-            loadingVersions, 
+            activeVersion,
+            setActiveVersion,
+            versions,
+            setVersions,
+            loadingVersions,
             fetchVersions
         }}>
             {children}

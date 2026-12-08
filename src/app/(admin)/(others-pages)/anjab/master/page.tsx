@@ -674,7 +674,7 @@ export default function AnjabListPage() {
                                     Upload Dokumen Anjab
                                 </h3>
                                 <p className="text-sm text-gray-600 dark:text-gray-400">
-                                    Upload file Word (.doc) untuk membuat anjab baru
+                                    Upload file Word (.doc / .docx) untuk membuat anjab baru
                                 </p>
                             </div>
                             <button
