@@ -7,6 +7,7 @@ import withReactContent from "sweetalert2-react-content";
 import Link from "next/link";
 import { apiFetch } from "@/lib/apiFetch";
 import EditSectionWrapper, { FormSection, FormActions } from "@/components/form/EditSectionWrapper";
+import SaveAllButton, { saveAllRows, showSaveSuccess } from "@/components/form/SaveAllButton";
 
 const MySwal = withReactContent(Swal);
 
@@ -23,6 +24,7 @@ export default function TanggungJawabForm({ viewerPath }: { viewerPath: string }
     const [loading, setLoading] = useState(true);
     const [rows, setRows] = useState<TJRow[]>([]);
     const [saving, setSaving] = useState<number | "new" | null>(null);
+    const [savingAll, setSavingAll] = useState(false);
     const [lastError, setLastError] = useState<string | null>(null);
 
     const firstRef = useRef<HTMLTextAreaElement>(null);
@@ -112,50 +114,67 @@ export default function TanggungJawabForm({ viewerPath }: { viewerPath: string }
         setLastError(null);
     };
 
-    async function saveRow(idx: number) {
-        const it = rows[idx];
+    function validateRow(it: TJRow): string | null {
+        if (!String(it.uraian_tanggung_jawab ?? "").trim()) {
+            return "Uraian wajib diisi.";
+        }
+        return null;
+    }
+
+    async function persistRow(it: TJRow): Promise<TJRow> {
         const payload = {
             uraian_tanggung_jawab: String(it.uraian_tanggung_jawab ?? "").trim(),
         };
-        if (!payload.uraian_tanggung_jawab) {
-            await MySwal.fire({ icon: "warning", title: "Validasi", text: "Uraian wajib diisi." });
+        const url = it.id > 0
+            ? `/api/anjab/${encodeURIComponent(resolvedId)}/tanggung-jawab/${it.id}`
+            : `/api/anjab/${encodeURIComponent(resolvedId)}/tanggung-jawab`;
+        const res = await apiFetch(url, {
+            method: it.id > 0 ? "PATCH" : "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+        });
+        const json = await res.json();
+        if (!res.ok || json?.error) throw new Error(json?.error || `HTTP ${res.status}`);
+        return {
+            ...it,
+            id: Number(json.data?.id) ?? (it.id > 0 ? it.id : 0),
+            jabatan_id: json.data?.jabatan_id ?? resolvedId,
+            uraian_tanggung_jawab: String(json.data?.uraian_tanggung_jawab ?? ""),
+        };
+    }
+
+    async function saveRow(idx: number) {
+        const it = rows[idx];
+        const validationErr = validateRow(it);
+        if (validationErr) {
+            await MySwal.fire({ icon: "warning", title: "Validasi", text: validationErr });
             return;
         }
 
         setSaving(it.id > 0 ? it.id : "new");
         try {
-            if (it.id > 0) {
-                // PATCH
-                const res = await apiFetch(
-                    `/api/anjab/${encodeURIComponent(resolvedId)}/tanggung-jawab/${it.id}`,
-                    { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }
-                );
-                const json = await res.json();
-                if (!res.ok || json?.error) throw new Error(json?.error || `HTTP ${res.status}`);
-                updateLocal(idx, {
-                    id: Number(json.data?.id) ?? it.id,
-                    jabatan_id: json.data?.jabatan_id ?? resolvedId,
-                    uraian_tanggung_jawab: String(json.data?.uraian_tanggung_jawab ?? ""),
-                });
-            } else {
-                // POST
-                const res = await apiFetch(
-                    `/api/anjab/${encodeURIComponent(resolvedId)}/tanggung-jawab`,
-                    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }
-                );
-                const json = await res.json();
-                if (!res.ok || json?.error) throw new Error(json?.error || `HTTP ${res.status}`);
-                updateLocal(idx, {
-                    id: Number(json.data?.id) ?? 0,
-                    jabatan_id: json.data?.jabatan_id ?? resolvedId,
-                    uraian_tanggung_jawab: String(json.data?.uraian_tanggung_jawab ?? ""),
-                });
-            }
-            await MySwal.fire({ icon: "success", title: "Tersimpan", text: "Tanggung Jawab disimpan." });
+            const updated = await persistRow(it);
+            updateLocal(idx, updated);
+            await showSaveSuccess("Tersimpan", "Tanggung Jawab disimpan.");
         } catch (e) {
             await MySwal.fire({ icon: "error", title: "Gagal menyimpan", text: String(e) });
         } finally {
             setSaving(null);
+        }
+    }
+
+    async function saveAll() {
+        setSavingAll(true);
+        try {
+            await saveAllRows({
+                rows,
+                itemLabel: "Tanggung Jawab",
+                validateRow: (row) => validateRow(row),
+                persistRow: (row) => persistRow(row),
+                onProgress: setRows,
+            });
+        } finally {
+            setSavingAll(false);
         }
     }
 
@@ -251,6 +270,7 @@ export default function TanggungJawabForm({ viewerPath }: { viewerPath: string }
         <EditSectionWrapper
             title="Tanggung Jawab"
             description="Kelola tanggung jawab utama dari jabatan ini"
+            actions={rows.length > 0 ? <SaveAllButton count={rows.length} savingAll={savingAll} disabled={saving !== null} onClick={saveAll} /> : undefined}
             icon={
                 <svg className="w-5 h-5 text-brand-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -308,7 +328,7 @@ export default function TanggungJawabForm({ viewerPath }: { viewerPath: string }
                                         <button
                                             type="button"
                                             onClick={() => saveRow(idx)}
-                                            disabled={isSaving}
+                                            disabled={isSaving || savingAll}
                                             className="inline-flex items-center gap-2 px-4 py-2 bg-brand-500 text-white rounded-lg hover:bg-brand-600 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                                         >
                                             {isSaving ? (
@@ -355,6 +375,7 @@ export default function TanggungJawabForm({ viewerPath }: { viewerPath: string }
             )}
 
             <FormActions>
+                <SaveAllButton count={rows.length} savingAll={savingAll} disabled={saving !== null} onClick={saveAll} />
                 <Link 
                     href={viewerPath?.startsWith("master/") ? "/anjab/master" : `/anjab/${viewerPath}`}
                     className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors"

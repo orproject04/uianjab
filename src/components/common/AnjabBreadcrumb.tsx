@@ -2,6 +2,7 @@ import Link from "next/link";
 import React, {useEffect, useState} from "react";
 import {apiFetch} from "@/lib/apiFetch";
 import {slugToTitle} from "@/lib/text-utils";
+import {useSotk} from "@/context/SotkContext";
 
 interface HierarchyNode {
     id: string;
@@ -17,6 +18,7 @@ interface AnjabBreadcrumbProps {
 }
 
 const AnjabBreadcrumb: React.FC<AnjabBreadcrumbProps> = ({currentId, currentTitle, rawSlug}) => {
+    const { activeVersion } = useSotk();
     const [hierarchy, setHierarchy] = useState<HierarchyNode[]>([]);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -31,7 +33,8 @@ const AnjabBreadcrumb: React.FC<AnjabBreadcrumbProps> = ({currentId, currentTitl
                 setLoading(true);
                 setError(null);
 
-                const res = await apiFetch(`/api/anjab/${encodeURIComponent(currentId)}/hierarchy`, {
+                const versiParam = activeVersion ? `?versi_id=${encodeURIComponent(activeVersion)}` : "";
+                const res = await apiFetch(`/api/anjab/${encodeURIComponent(currentId)}/hierarchy${versiParam}`, {
                     method: "GET",
                     cache: "no-store",
                 });
@@ -49,7 +52,7 @@ const AnjabBreadcrumb: React.FC<AnjabBreadcrumbProps> = ({currentId, currentTitl
                         setError("Failed to load hierarchy");
                     }
                 }
-            } catch (err) {
+            } catch {
                 if (!cancelled) {
                     // If API fails, try to build from slug segments
                     if (rawSlug && rawSlug.length > 0) {
@@ -70,7 +73,7 @@ const AnjabBreadcrumb: React.FC<AnjabBreadcrumbProps> = ({currentId, currentTitl
         return () => {
             cancelled = true;
         };
-    }, [currentId, rawSlug]);
+    }, [currentId, rawSlug, activeVersion]);
 
     // Build fallback hierarchy from slug segments
     function buildFallbackHierarchy(slugSegments: string[]): HierarchyNode[] {

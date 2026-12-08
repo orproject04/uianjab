@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { apiFetch } from "@/lib/apiFetch";
 import { useRouter } from "next/navigation";
 import { CustomSelect } from "@/components/form/CustomSelect";
+import { useSotk } from "@/context/SotkContext";
 import Swal from "sweetalert2";
 
 type APIRow = {
@@ -32,6 +33,7 @@ interface AddJabatanModalProps {
 
 export default function AddJabatanModal({ isOpen, onClose }: AddJabatanModalProps) {
   const router = useRouter();
+  const { activeVersion } = useSotk();
   const [loading, setLoading] = useState(false);
   const [parentOptions, setParentOptions] = useState<ParentOption[]>([]);
   const [loadingParents, setLoadingParents] = useState(false);
@@ -84,7 +86,7 @@ export default function AddJabatanModal({ isOpen, onClose }: AddJabatanModalProp
     const loadParents = async () => {
       setLoadingParents(true);
       try {
-        const res = await apiFetch("/api/peta-jabatan");
+        const res = await apiFetch(`/api/peta-jabatan?versi_id=${encodeURIComponent(activeVersion)}`, { cache: "no-store" });
         if (!res.ok) throw new Error("Gagal memuat data jabatan");
         const data: APIRow[] = await res.json();
 
@@ -133,7 +135,7 @@ export default function AddJabatanModal({ isOpen, onClose }: AddJabatanModalProp
     };
 
     loadParents();
-  }, [isOpen]);
+  }, [isOpen, activeVersion]);
 
   // Auto-suggest jenis jabatan based on parent
   useEffect(() => {
@@ -141,7 +143,7 @@ export default function AddJabatanModal({ isOpen, onClose }: AddJabatanModalProp
 
     const suggestJenisJabatan = async () => {
       try {
-        const res = await apiFetch("/api/peta-jabatan");
+        const res = await apiFetch(`/api/peta-jabatan?versi_id=${encodeURIComponent(activeVersion)}`, { cache: "no-store" });
         if (!res.ok) return;
         const data: APIRow[] = await res.json();
 
@@ -163,7 +165,7 @@ export default function AddJabatanModal({ isOpen, onClose }: AddJabatanModalProp
     };
 
     suggestJenisJabatan();
-  }, [parentId, isOpen]);
+  }, [parentId, isOpen, activeVersion]);
 
   // Check anjab matching
   const checkAnjabMatch = useCallback(async (namaJabatan: string) => {
@@ -239,6 +241,7 @@ export default function AddJabatanModal({ isOpen, onClose }: AddJabatanModalProp
         order_index: orderIndex ? parseInt(orderIndex, 10) : 0,
         is_pusat: isPusat === "true",
         jenis_jabatan: jenisJabatan.trim() || null,
+        versi_id: activeVersion,
       };
       
       // Add jabatan_id if matched

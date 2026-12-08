@@ -1,11 +1,12 @@
-﻿"use client";
+"use client";
 
 import {useEffect, useMemo, useRef, useState} from "react";
 import Link from "next/link";
 import Swal from "sweetalert2";
 import withReactContent from "sweetalert2-react-content";
 import {apiFetch} from "@/lib/apiFetch";
-import EditSectionWrapper, { FormSection } from "@/components/form/EditSectionWrapper";
+import EditSectionWrapper, { FormActions, FormSection } from "@/components/form/EditSectionWrapper";
+import SaveAllButton, { saveAllRows, showSaveSuccess } from "@/components/form/SaveAllButton";
 
 const MySwal = withReactContent(Swal);
 
@@ -397,6 +398,7 @@ export default function TugasPokokForm({ viewerPath }: { viewerPath: string; }) 
 
     const [loading, setLoading] = useState(true);
     const [savingId, setSavingId] = useState<string | "new" | null>(null);
+    const [savingAll, setSavingAll] = useState(false);
     const [list, setList] = useState<TugasPokok[]>([]);
     const [lastError, setLastError] = useState<string | null>(null);
 
@@ -485,56 +487,75 @@ export default function TugasPokokForm({ viewerPath }: { viewerPath: string; }) 
     );
     const pembulatan = useMemo(() => Math.ceil(totalKebutuhan), [totalKebutuhan]);
 
-    async function saveItem(idx: number) {
-        const item = list[idx];
+    async function persistRow(item: TugasPokok): Promise<TugasPokok> {
         const clean = normalizeFromApi(item, resolvedId); // jaga supaya hasil_kerja ter-normalisasi objek
         const isEdit = typeof clean.id === "string" && clean.id.length > 0;
-
         const kp = computeKebutuhanPegawai(clean.jumlah_hasil, clean.waktu_penyelesaian_jam, clean.waktu_efektif);
 
-        const payload = {
+        const payload: Record<string, unknown> = {
             nomor_tugas: clean.nomor_tugas,
             uraian_tugas: clean.uraian_tugas,
             hasil_kerja: clean.hasil_kerja,               // ⬅ kirim array objek; BE akan serialize ke text[]
-            jumlah_hasil: clean.jumlah_hasil,
-            waktu_penyelesaian_jam: clean.waktu_penyelesaian_jam,
-            waktu_efektif: clean.waktu_efektif,
-            kebutuhan_pegawai: kp,
             detail_uraian_tugas: (clean.detail_uraian_tugas ?? []).map((x, i) => ({
                 nomor_tahapan: x.nomor_tahapan ?? i + 1,
                 tahapan: x.tahapan ?? "",
                 detail_tahapan: Array.isArray(x.detail_tahapan) ? x.detail_tahapan : [],
             })),
         };
+        if (clean.jumlah_hasil != null) payload.jumlah_hasil = clean.jumlah_hasil;
+        if (clean.waktu_penyelesaian_jam != null) payload.waktu_penyelesaian_jam = clean.waktu_penyelesaian_jam;
+        if (clean.waktu_efektif != null) payload.waktu_efektif = clean.waktu_efektif;
+        if (kp != null && clean.jumlah_hasil != null) payload.kebutuhan_pegawai = kp;
 
-        setSavingId(isEdit ? clean.id : "new");
+        const url = isEdit
+            ? `/api/anjab/${encodeURIComponent(resolvedId)}/tugas-pokok/${clean.id}`
+            : `/api/anjab/${encodeURIComponent(resolvedId)}/tugas-pokok`;
+        const res = await apiFetch(url, {
+            method: isEdit ? "PATCH" : "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify(payload),
+        });
+        const json = await res.json();
+        if (!res.ok || (json as any)?.error) {
+            throw new Error((json as any)?.error || `Gagal menyimpan (HTTP ${res.status}).`);
+        }
+        const saved = normalizeFromApi((json as any).data, resolvedId);
+        saved.kebutuhan_pegawai = computeKebutuhanPegawai(saved.jumlah_hasil, saved.waktu_penyelesaian_jam, saved.waktu_efektif);
+        return { ...saved, _tmpKey: item._tmpKey };
+    }
+
+    async function saveItem(idx: number) {
+        const item = list[idx];
+        const isEdit = typeof item.id === "string" && item.id.trim().length > 0;
+
+        setSavingId(isEdit ? item.id : "new");
         setLastError(null);
 
         try {
-            if (isEdit) {
-                const res = await apiFetch(`/api/anjab/${encodeURIComponent(resolvedId)}/tugas-pokok/${clean.id}`, {
-                    method: "PATCH", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload),
-                });
-                const json = await res.json();
-                if (!res.ok || (json as any)?.error) { setLastError((json as any)?.error || `Gagal menyimpan (HTTP ${res.status}).`); return; }
-                const updated = normalizeFromApi((json as any).data, resolvedId);
-                updated.kebutuhan_pegawai = computeKebutuhanPegawai(updated.jumlah_hasil, updated.waktu_penyelesaian_jam, updated.waktu_efektif);
-                updateLocal(idx, updated);
-            } else {
-                const res = await apiFetch(`/api/anjab/${encodeURIComponent(resolvedId)}/tugas-pokok`, {
-                    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload),
-                });
-                const json = await res.json();
-                if (!res.ok || (json as any)?.error) { setLastError((json as any)?.error || `Gagal menyimpan (HTTP ${res.status}).`); return; }
-                const created = normalizeFromApi((json as any).data, resolvedId);
-                created.kebutuhan_pegawai = computeKebutuhanPegawai(created.jumlah_hasil, created.waktu_penyelesaian_jam, created.waktu_efektif);
-                updateLocal(idx, created);
-            }
-            await MySwal.fire({ icon: "success", title: "Tersimpan", text: "Tugas Pokok berhasil disimpan." });
-        } catch {
-            setLastError("Terjadi kesalahan saat menyimpan.");
+            const saved = await persistRow(item);
+            updateLocal(idx, saved);
+            await showSaveSuccess("Tersimpan", "Tugas Pokok berhasil disimpan.");
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : "Terjadi kesalahan saat menyimpan.";
+            setLastError(msg);
+            await MySwal.fire({ icon: "error", title: "Gagal menyimpan", text: msg });
         } finally {
             setSavingId(null);
+        }
+    }
+
+    async function saveAll() {
+        setSavingAll(true);
+        setLastError(null);
+        try {
+            await saveAllRows({
+                rows: list,
+                itemLabel: "Tugas Pokok",
+                persistRow: (row) => persistRow(row),
+                onProgress: (updated) => setList(updated),
+            });
+        } finally {
+            setSavingAll(false);
         }
     }
 
@@ -632,6 +653,7 @@ export default function TugasPokokForm({ viewerPath }: { viewerPath: string; }) 
             }
             title="Tugas Pokok"
             description="Kelola tugas pokok dan rincian pekerjaan untuk jabatan ini"
+            actions={list.length > 0 ? <SaveAllButton count={list.length} savingAll={savingAll} disabled={savingId !== null} onClick={saveAll} /> : undefined}
         >
             <div className="space-y-6">
                 <Summary totalKebutuhan={totalKebutuhan} pembulatan={pembulatan}/>
@@ -687,12 +709,12 @@ export default function TugasPokokForm({ viewerPath }: { viewerPath: string; }) 
                                             <button
                                                 type="button"
                                                 onClick={() => saveItem(idx)}
-                                                disabled={savingId === row.id || savingId === "new"}
+                                                disabled={savingId === row.id || savingId === "new" || savingAll}
                                                 className="px-4 py-2 bg-brand-500 text-white rounded-lg disabled:opacity-50"
                                             >
                                                 {savingId === row.id || savingId === "new" ? "Menyimpan..." : "Simpan"}
                                             </button>
-                                            <button type="button" onClick={() => deleteItem(idx)} className="px-4 py-2 rounded-lg border text-red-600 border-red-300">
+                                            <button type="button" onClick={() => deleteItem(idx)} disabled={savingAll} className="px-4 py-2 rounded-lg border text-red-600 border-red-300 disabled:opacity-50">
                                                 Hapus
                                             </button>
                                         </div>
@@ -710,6 +732,16 @@ export default function TugasPokokForm({ viewerPath }: { viewerPath: string; }) 
                         </button>
                     </div>
                 )}
+
+                <FormActions>
+                    <SaveAllButton count={list.length} savingAll={savingAll} disabled={savingId !== null} onClick={saveAll} />
+                    <Link
+                        href={viewerPath?.startsWith("master/") ? "/anjab/master" : `/anjab/${viewerPath}`}
+                        className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors"
+                    >
+                        Batal
+                    </Link>
+                </FormActions>
             </div>
         </EditSectionWrapper>
     );

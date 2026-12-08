@@ -126,7 +126,7 @@ export async function PATCH(
 
         // 1) Ambil node saat ini
         const curRes = await client.query(
-            "SELECT id, parent_id, level, slug FROM peta_jabatan WHERE id = $1::uuid AND versi_id = $2",
+            "SELECT id, parent_id, level, slug FROM peta_jabatan WHERE id = $1::uuid AND versi_id = $2 AND deleted_at IS NULL",
             [id, versi_id]
         );
         if (curRes.rowCount === 0) {
@@ -155,7 +155,7 @@ export async function PATCH(
             }
             if (newParentId) {
                 const p = await client.query(
-                    "SELECT id, level FROM peta_jabatan WHERE id = $1::uuid AND versi_id = $2",
+                    "SELECT id, level FROM peta_jabatan WHERE id = $1::uuid AND versi_id = $2 AND deleted_at IS NULL",
                     [newParentId, versi_id]
                 );
                 if (p.rowCount === 0) {
@@ -190,7 +190,7 @@ export async function PATCH(
             }
         }
 
-        // 3) PRE-CHECK duplikat (parent efektif + slug efektif)
+        // 3) PRE-CHECK duplikat (parent efektif + slug efektif, hanya yang aktif)
         if (wantParent || slug !== undefined) {
             const dup = await client.query<{ exists: boolean }>(
                 `
@@ -198,7 +198,7 @@ export async function PATCH(
                                   FROM peta_jabatan
                                   WHERE parent_id IS NOT DISTINCT FROM $1::uuid
                         AND slug = $2
-                        AND id <> $3::uuid AND versi_id = $4) AS exists
+                        AND id <> $3::uuid AND versi_id = $4 AND deleted_at IS NULL) AS exists
                 `,
                 [effParent, effSlug, id, versi_id]
             );
@@ -342,9 +342,9 @@ export async function DELETE(
         const { searchParams } = new URL(_req.url);
         const versi_id = await resolveVersiId(searchParams.get("versi_id"));
 
-        // pastikan ada
+        // pastikan ada (dan belum dihapus)
         const exists = await pool.query<{ exists: boolean }>(
-            `SELECT EXISTS(SELECT 1 FROM peta_jabatan WHERE id = $1::uuid AND versi_id = $2) AS exists`,
+            `SELECT EXISTS(SELECT 1 FROM peta_jabatan WHERE id = $1::uuid AND versi_id = $2 AND deleted_at IS NULL) AS exists`,
             [id, versi_id]
         );
         if (!exists.rows[0]?.exists) {
@@ -359,12 +359,14 @@ export async function DELETE(
             return NextResponse.json({error: "Tidak bisa menghapus jabatan ini karena masih memiliki jabatan bawahan. Silakan hapus atau pindahkan bawahannya terlebih dahulu."}, {status: 400});
         }
 
-        // Hapus (soft delete) node
+        // Hapus (soft delete) node sekaligus bebaskan slug agar bisa dipakai kembali
         const {rowCount} = await pool.query(
             `
                 UPDATE peta_jabatan
-                SET deleted_at = NOW(), updated_at = NOW()
-                WHERE id = $1::uuid AND versi_id = $2
+                SET deleted_at = NOW(),
+                    updated_at = NOW(),
+                    slug = slug || '__del_' || LEFT(id::text, 8) || '_' || FLOOR(EXTRACT(EPOCH FROM NOW()))::bigint::text
+                WHERE id = $1::uuid AND versi_id = $2 AND deleted_at IS NULL
             `,
             [id, versi_id]
         );

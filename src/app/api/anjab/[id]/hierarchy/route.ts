@@ -2,6 +2,7 @@
 import {NextRequest, NextResponse} from "next/server";
 import pool from "@/lib/db";
 import {getUserFromReq} from "@/lib/auth";
+import {resolvePetaJabatanBySlug, resolveVersiId} from "@/lib/versi";
 
 type Params = { id: string };
 
@@ -22,6 +23,7 @@ function isUuid(s: string) {
  * GET /api/anjab/:id/hierarchy
  * - Returns breadcrumb hierarchy for a jabatan
  * - Works with both UUID and slug
+ * - Scopes recursive lookup strictly within one versi_id to avoid duplicate rows across versions
  */
 export async function GET(req: NextRequest, ctx: { params: Promise<Params> }) {
     try {
@@ -31,63 +33,49 @@ export async function GET(req: NextRequest, ctx: { params: Promise<Params> }) {
         }
 
         const {id} = await ctx.params;
-        
-        // First, get the peta_jabatan_id for the jabatan
+        const {searchParams} = new URL(req.url);
+        const requestedVersiId = await resolveVersiId(searchParams.get("versi_id"));
+
         let petaId: string | null = null;
+        let versiId: string = requestedVersiId;
 
         if (isUuid(id)) {
-            // Try to find peta_jabatan by jabatan_id
-            const petaQuery = await pool.query(
-                `SELECT id FROM peta_jabatan WHERE jabatan_id = $1::uuid LIMIT 1`,
-                [id]
+            // Try to find peta_jabatan by jabatan_id (prefer requested version, then AKTIF)
+            const petaQuery = await pool.query<{ id: string; versi_id: string }>(
+                `SELECT p.id, p.versi_id
+                 FROM peta_jabatan p
+                 LEFT JOIN peta_jabatan_versi v ON v.id = p.versi_id
+                 WHERE p.jabatan_id = $1::uuid AND p.deleted_at IS NULL
+                 ORDER BY CASE WHEN p.versi_id = $2 THEN 0 WHEN v.status = 'AKTIF' THEN 1 ELSE 2 END, p.versi_id ASC
+                 LIMIT 1`,
+                [id, requestedVersiId]
             );
-            
+
             if (petaQuery.rows[0]) {
                 petaId = petaQuery.rows[0].id;
+                versiId = petaQuery.rows[0].versi_id;
             } else {
-                // id might be a peta_jabatan.id directly - check if it exists
-                const directQuery = await pool.query(
-                    `SELECT id FROM peta_jabatan WHERE id = $1::uuid LIMIT 1`,
-                    [id]
+                // id might be a peta_jabatan.id directly
+                const directQuery = await pool.query<{ id: string; versi_id: string }>(
+                    `SELECT p.id, p.versi_id
+                     FROM peta_jabatan p
+                     LEFT JOIN peta_jabatan_versi v ON v.id = p.versi_id
+                     WHERE p.id = $1::uuid AND p.deleted_at IS NULL
+                     ORDER BY CASE WHEN p.versi_id = $2 THEN 0 WHEN v.status = 'AKTIF' THEN 1 ELSE 2 END, p.versi_id ASC
+                     LIMIT 1`,
+                    [id, requestedVersiId]
                 );
                 if (directQuery.rows[0]) {
-                    petaId = id;
+                    petaId = directQuery.rows[0].id;
+                    versiId = directQuery.rows[0].versi_id;
                 }
             }
         } else {
-            // Not UUID - treat as slug path (e.g., "setjen/depmin/okk")
-            const segments = id.split('/').filter(Boolean);
-            
-            if (segments.length > 0) {
-                // Build recursive query to find peta_jabatan.id by following slug path
-                const query = `
-                    WITH RECURSIVE path_lookup AS (
-                        -- Base: find root with first segment
-                        SELECT id, jabatan_id, slug, parent_id, 1 as depth
-                        FROM peta_jabatan
-                        WHERE parent_id IS NULL AND slug = $1
-                        
-                        UNION ALL
-                        
-                        -- Recursive: follow path by matching next segment
-                        SELECT p.id, p.jabatan_id, p.slug, p.parent_id, path_lookup.depth + 1
-                        FROM peta_jabatan p
-                        INNER JOIN path_lookup ON p.parent_id = path_lookup.id
-                        WHERE p.slug = CASE path_lookup.depth + 1
-                            ${segments.map((_, i) => `WHEN ${i + 1} THEN $${i + 1}`).join('\n                            ')}
-                            ELSE NULL
-                        END
-                    )
-                    SELECT id
-                    FROM path_lookup 
-                    WHERE depth = ${segments.length}
-                    LIMIT 1
-                `;
-
-                const result = await pool.query<{id: string}>(query, segments);
-                if (result.rows[0]) {
-                    petaId = result.rows[0].id;
-                }
+            const segments = id.split("/").filter(Boolean);
+            const resolved = await resolvePetaJabatanBySlug(segments, requestedVersiId);
+            if (resolved) {
+                petaId = resolved.id;
+                versiId = resolved.versi_id;
             }
         }
 
@@ -95,47 +83,52 @@ export async function GET(req: NextRequest, ctx: { params: Promise<Params> }) {
             return NextResponse.json({error: "Jabatan tidak ditemukan"}, {status: 404});
         }
 
-        // Get the hierarchy path using recursive CTE
+        // Get the hierarchy path using recursive CTE strictly within the resolved versi_id
         const {rows} = await pool.query<HierarchyNode>(
             `
             WITH RECURSIVE hierarchy AS (
-                -- Start from the target jabatan
-                SELECT 
+                SELECT
                     id,
                     parent_id,
+                    versi_id,
                     nama_jabatan,
                     slug,
                     level,
-                    0 as depth
-                FROM peta_jabatan 
+                    0 AS depth
+                FROM peta_jabatan
                 WHERE id = $1::uuid
-                
+                  AND versi_id = $2
+                  AND deleted_at IS NULL
+
                 UNION ALL
-                
-                -- Recursively get parents
-                SELECT 
+
+                SELECT
                     p.id,
                     p.parent_id,
+                    p.versi_id,
                     p.nama_jabatan,
                     p.slug,
                     p.level,
                     h.depth + 1
                 FROM peta_jabatan p
-                INNER JOIN hierarchy h ON p.id = h.parent_id
+                INNER JOIN hierarchy h
+                    ON p.id = h.parent_id
+                   AND p.versi_id = h.versi_id
+                WHERE p.deleted_at IS NULL
             )
-            SELECT 
+            SELECT
                 id,
                 nama_jabatan,
                 slug,
                 level
             FROM hierarchy
-            ORDER BY depth DESC  -- Root first, target last
+            ORDER BY depth DESC
             `,
-            [petaId]
+            [petaId, versiId]
         );
 
         return NextResponse.json(rows);
-    } catch (e: any) {
+    } catch (e: unknown) {
         console.error("[anjab][hierarchy][GET]", e);
         return NextResponse.json({error: "Internal server error"}, {status: 500});
     }

@@ -1,20 +1,20 @@
 "use client";
 
-import React, {useCallback, useEffect, useRef, useState, useMemo} from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useMemo } from "react";
 import Link from "next/link";
 import Image from "next/image";
-import {usePathname} from "next/navigation";
+import { usePathname } from "next/navigation";
 
-import {useSidebar} from "../context/SidebarContext";
-import {GridIcon, ListIcon, ChevronDownIcon, HorizontaLDots, GroupIcon, PieChartIcon, DocsIcon, TaskIcon, ArrowRightIcon, PlugInIcon, DownloadIcon, MailIcon} from "../icons/index";
+import { useSidebar } from "../context/SidebarContext";
+import { GridIcon, ListIcon, ChevronDownIcon, HorizontaLDots, GroupIcon, PieChartIcon, DocsIcon, TaskIcon, ArrowRightIcon, PlugInIcon, DownloadIcon, MailIcon } from "../icons/index";
 
-import {useMe} from "@/context/MeContext";
-import {createPortal} from "react-dom";
+import { useMe } from "@/context/MeContext";
+import { createPortal } from "react-dom";
 import Swal from "sweetalert2";
-import {apiFetch} from "@/lib/apiFetch";
+import { apiFetch } from "@/lib/apiFetch";
 import { getPetaJabatan } from '@/lib/getPetaJabatan';
-import {CustomSelect} from "@/components/form/CustomSelect";
-import {sanitizeForAlert} from '@/lib/sanitize';
+import { CustomSelect } from "@/components/form/CustomSelect";
+import { sanitizeForAlert } from '@/lib/sanitize';
 import { useSotk } from "@/context/SotkContext";
 
 type PegawaiInfo = {
@@ -67,14 +67,317 @@ const JENIS_JABATAN_OPTIONS = [
     { value: "JABATAN PELAKSANA", label: "JABATAN PELAKSANA" },
 ];
 
+const SIDEBAR_STATE_KEY = "pandawa_sidebar_state_v1";
+
+type SavedSidebarState = {
+    pathname: string;
+    versiId: string;
+    scrollTop: number;
+    openSubmenu: { type: "main" | "others"; index: number } | null;
+    openNestedSubmenus: Record<string, boolean>;
+};
+
+const readSavedSidebarState = (): SavedSidebarState | null => {
+    if (typeof window === "undefined") return null;
+    try {
+        const raw = sessionStorage.getItem(SIDEBAR_STATE_KEY);
+        if (!raw) return null;
+        return JSON.parse(raw) as SavedSidebarState;
+    } catch {
+        return null;
+    }
+};
+
+interface NodeActionsButtonProps {
+    node: SubNavItem;
+    isAdmin: boolean;
+    onEdit: (node: SubNavItem) => Promise<void>;
+    onAdd: (node: SubNavItem) => void;
+    onDelete: (node: SubNavItem) => Promise<void>;
+}
+
+const NodeActionsButton: React.FC<NodeActionsButtonProps> = ({
+    node,
+    isAdmin,
+    onEdit,
+    onAdd,
+    onDelete,
+}) => {
+    const [open, setOpen] = useState(false);
+    const btnRef = useRef<HTMLButtonElement | null>(null);
+    const menuRef = useRef<HTMLDivElement | null>(null);
+    const [pos, setPos] = useState<{ top: number; left: number }>({ top: -9999, left: -9999 });
+
+    const placeMenu = useCallback(() => {
+        const el = btnRef.current;
+        if (!el) return;
+        const r = el.getBoundingClientRect();
+        const menuW = 176;
+        const menuH = (menuRef.current?.offsetHeight ?? 140) + 2;
+        const gap = 6;
+
+        let left = r.right - menuW;
+        left = Math.max(8, Math.min(left, window.innerWidth - 8 - menuW));
+
+        const flipUp = window.innerHeight - r.bottom < menuH + 12;
+        const top = flipUp ? r.top - gap - menuH : r.bottom + gap;
+
+        setPos({ top, left });
+    }, []);
+
+    const trap = (e: React.SyntheticEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+    };
+
+    useEffect(() => {
+        if (!open) return;
+        placeMenu();
+        const onScrollResize = () => placeMenu();
+        window.addEventListener("scroll", onScrollResize, true);
+        window.addEventListener("resize", onScrollResize);
+        const onDocDown = (e: MouseEvent) => {
+            const t = e.target as Node;
+            if (btnRef.current?.contains(t)) return;
+            if (menuRef.current?.contains(t)) return;
+            setOpen(false);
+        };
+        document.addEventListener("mousedown", onDocDown);
+        return () => {
+            window.removeEventListener("scroll", onScrollResize, true);
+            window.removeEventListener("resize", onScrollResize);
+            document.removeEventListener("mousedown", onDocDown);
+        };
+    }, [open, placeMenu]);
+
+    return (
+        <>
+            <button
+                ref={btnRef}
+                type="button"
+                onPointerDown={trap}
+                onMouseDown={trap}
+                onClick={(e) => {
+                    trap(e);
+                    setOpen((v) => !v);
+                }}
+                className="relative z-50 w-6 h-6 flex items-center justify-center rounded hover:bg-gray-100 dark:hover:bg-gray-700/50 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300 transition-all flex-shrink-0 opacity-60 hover:opacity-100"
+                aria-label="Node actions"
+                title="Aksi"
+            >
+                <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
+                    <circle cx="5" cy="12" r="1.5" />
+                    <circle cx="12" cy="12" r="1.5" />
+                    <circle cx="19" cy="12" r="1.5" />
+                </svg>
+            </button>
+
+            {open &&
+                createPortal(
+                    <div
+                        ref={menuRef}
+                        style={{ position: "fixed", top: pos.top, left: pos.left, width: 176, zIndex: 2000 }}
+                        className="rounded-xl border border-gray-200 bg-white shadow-lg text-sm overflow-hidden"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <button
+                            type="button"
+                            onMouseDown={(e) => {
+                                e.preventDefault();
+                            }}
+                            onClick={async (e) => {
+                                e.preventDefault();
+                                setOpen(false);
+                                await onEdit(node);
+                            }}
+                            className="w-full text-left px-3 py-2 hover:bg-brand-50 hover:text-brand-700 transition-colors"
+                        >
+                            Edit Jabatan
+                        </button>
+                        {isAdmin && (
+                            <button
+                                type="button"
+                                onMouseDown={(e) => {
+                                    e.preventDefault();
+                                }}
+                                onClick={(e) => {
+                                    e.preventDefault();
+                                    setOpen(false);
+                                    onAdd(node);
+                                }}
+                                className="w-full text-left px-3 py-2 hover:bg-brand-50 hover:text-brand-700 transition-colors"
+                            >
+                                Tambah Jabatan
+                            </button>
+                        )}
+                        {isAdmin && (
+                            <>
+                                <div className="h-px bg-gray-100" />
+                                <button
+                                    type="button"
+                                    onMouseDown={(e) => {
+                                        e.preventDefault();
+                                    }}
+                                    onClick={(e) => {
+                                        e.preventDefault();
+                                        setOpen(false);
+                                        onDelete(node);
+                                    }}
+                                    className="w-full text-left px-3 py-2 text-red-600 hover:bg-red-50 transition-colors"
+                                >
+                                    Hapus Jabatan
+                                </button>
+                            </>
+                        )}
+                    </div>,
+                    document.body
+                )}
+        </>
+    );
+};
+
+interface SidebarSubMenuItemProps {
+    subItem: SubNavItem;
+    level: number;
+    parentName?: string;
+    openNestedSubmenus: Record<string, boolean>;
+    isExactActive: (path?: string) => boolean;
+    onToggleNested: (path: string) => void;
+    onCloseMobile: () => void;
+    canManageNodes: boolean;
+    isAdmin: boolean;
+    onEditNode: (node: SubNavItem) => Promise<void>;
+    onAddNode: (node: SubNavItem) => void;
+    onDeleteNode: (node: SubNavItem) => Promise<void>;
+}
+
+const SidebarSubMenuItem: React.FC<SidebarSubMenuItemProps> = React.memo(({
+    subItem,
+    level,
+    parentName,
+    openNestedSubmenus,
+    isExactActive,
+    onToggleNested,
+    onCloseMobile,
+    canManageNodes,
+    isAdmin,
+    onEditNode,
+    onAddNode,
+    onDeleteNode,
+}) => {
+    const hasSubItems = !!subItem.subItems?.length;
+    const isNestedOpen = !!openNestedSubmenus[subItem.path];
+    const href = `/${(subItem.path || "").replace(/^\/+/, "")}`;
+    const showDotsMenu = parentName === "Anjab dan ABK" && canManageNodes;
+
+    return (
+        <li>
+            {hasSubItems ? (
+                <div>
+                    <div className="relative isolate flex items-start min-w-0 group pr-2">
+                        <Link
+                            href={href}
+                            onClick={onCloseMobile}
+                            className={`relative z-0 flex-1 min-w-0 block px-3 py-2 rounded-md text-sm transition-colors ${isExactActive(subItem.path)
+                                ? "bg-brand-50 text-brand-700 font-medium"
+                                : "text-gray-700 hover:bg-gray-50"
+                                }`}
+                            title={`${subItem.name}${subItem.unit_kerja ? ' - ' + subItem.unit_kerja : ''}`}
+                        >
+                            <div className="leading-relaxed break-words hyphens-auto" style={{ wordBreak: 'break-word', overflowWrap: 'break-word' }}>
+                                {subItem.name}
+                            </div>
+                        </Link>
+                        <div className="flex items-start flex-shrink-0 ml-2 pt-2 gap-1">
+                            <button
+                                onClick={() => onToggleNested(subItem.path)}
+                                className="p-1 hover:bg-gray-100 rounded transition-colors"
+                                aria-label="toggle"
+                                title="Expand/Collapse"
+                            >
+                                <ChevronDownIcon
+                                    className={`w-4 h-4 transition-transform duration-300 text-gray-500 ${isNestedOpen ? "rotate-180" : ""}`}
+                                />
+                            </button>
+                            {showDotsMenu && (
+                                <NodeActionsButton
+                                    node={subItem}
+                                    isAdmin={isAdmin}
+                                    onEdit={onEditNode}
+                                    onAdd={onAddNode}
+                                    onDelete={onDeleteNode}
+                                />
+                            )}
+                        </div>
+                    </div>
+                    {isNestedOpen && (
+                        <div className="transition-all duration-300 ease-in-out">
+                            <ul className={`mt-1 space-y-1 ${level + 1 === 0 ? "ml-9" : "ml-4"}`}>
+                                {(subItem.subItems ?? []).map((child) => (
+                                    <SidebarSubMenuItem
+                                        key={child.id || `${child.path}-${child.slug}`}
+                                        subItem={child}
+                                        level={level + 1}
+                                        parentName={parentName}
+                                        openNestedSubmenus={openNestedSubmenus}
+                                        isExactActive={isExactActive}
+                                        onToggleNested={onToggleNested}
+                                        onCloseMobile={onCloseMobile}
+                                        canManageNodes={canManageNodes}
+                                        isAdmin={isAdmin}
+                                        onEditNode={onEditNode}
+                                        onAddNode={onAddNode}
+                                        onDeleteNode={onDeleteNode}
+                                    />
+                                ))}
+                            </ul>
+                        </div>
+                    )}
+                </div>
+            ) : (
+                <div className="relative isolate flex items-start min-w-0 group pr-2">
+                    <Link
+                        href={href}
+                        onClick={onCloseMobile}
+                        className={`relative z-0 flex-1 min-w-0 block px-3 py-2 rounded-md text-sm transition-colors ${isExactActive(subItem.path)
+                            ? "bg-brand-50 text-brand-700 font-medium"
+                            : "text-gray-700 hover:bg-gray-50"
+                            }`}
+                        title={`${subItem.name}${subItem.unit_kerja ? ' - ' + subItem.unit_kerja : ''}`}
+                    >
+                        <div className="leading-relaxed break-words hyphens-auto" style={{ wordBreak: 'break-word', overflowWrap: 'break-word' }}>
+                            {subItem.name}
+                        </div>
+                    </Link>
+                    {showDotsMenu && (
+                        <div className="flex-shrink-0 ml-2 pt-2">
+                            <NodeActionsButton
+                                node={subItem}
+                                isAdmin={isAdmin}
+                                onEdit={onEditNode}
+                                onAdd={onAddNode}
+                                onDelete={onDeleteNode}
+                            />
+                        </div>
+                    )}
+                </div>
+            )}
+        </li>
+    );
+});
+
+SidebarSubMenuItem.displayName = "SidebarSubMenuItem";
+
 const AppSidebar: React.FC = () => {
-    const {isExpanded, isMobileOpen, isHovered, setIsHovered, toggleMobileSidebar} = useSidebar();
+    const { isExpanded, isMobileOpen, isHovered, setIsHovered, toggleMobileSidebar } = useSidebar();
     const pathname = usePathname();
-    const {isAdmin, isAdminJf, isAdminAKK, loading: meLoading} = useMe();
+    const { isAdmin, isAdminJf, isAdminAKK, loading: meLoading } = useMe();
 
     // Check if we're on mobile
     const [isMobile, setIsMobile] = useState(false);
-    
+
     useEffect(() => {
         const checkMobile = () => {
             setIsMobile(window.innerWidth < 1024); // lg breakpoint
@@ -97,10 +400,35 @@ const AppSidebar: React.FC = () => {
     const [anjabError, setAnjabError] = useState<string | null>(null);
     const [openSubmenu, setOpenSubmenu] = useState<{ type: "main" | "others"; index: number } | null>(null);
     const [openNestedSubmenus, setOpenNestedSubmenus] = useState<Record<string, boolean>>({});
-    
+
     // State untuk active version SOTK
-    const {activeVersion} = useSotk();
-    
+    const { activeVersion } = useSotk();
+
+    const navRef = useRef<HTMLElement | null>(null);
+    const pendingScrollTopRef = useRef<number | null>(null);
+    const initialScrollRestoredRef = useRef<boolean>(false);
+    const skipNextPathScrollRef = useRef<boolean>(false);
+    const lastSyncedPathnameRef = useRef<string | null>(null);
+
+    const persistSidebarState = useCallback(
+        (override?: Partial<SavedSidebarState>) => {
+            if (typeof window === "undefined") return;
+            try {
+                const current = readSavedSidebarState();
+                const next: SavedSidebarState = {
+                    pathname: override?.pathname ?? pathname ?? "/",
+                    versiId: override?.versiId ?? activeVersion,
+                    scrollTop: override?.scrollTop ?? navRef.current?.scrollTop ?? current?.scrollTop ?? 0,
+                    openSubmenu: override?.openSubmenu !== undefined ? override.openSubmenu : openSubmenu,
+                    openNestedSubmenus: override?.openNestedSubmenus ?? openNestedSubmenus,
+                };
+                sessionStorage.setItem(SIDEBAR_STATE_KEY, JSON.stringify(next));
+            } catch {
+            }
+        },
+        [pathname, activeVersion, openSubmenu, openNestedSubmenus]
+    );
+
     // State untuk Edit modal
     const [showEdit, setShowEdit] = useState(false);
     const [editFor, setEditFor] = useState<SubNavItem | null>(null);
@@ -130,21 +458,45 @@ const AppSidebar: React.FC = () => {
     const [addErr, setAddErr] = useState<string | null>(null);
     const [adding, setAdding] = useState(false);
     const [slugTouched, setSlugTouched] = useState(false);
-    
-    // State untuk anjab matching
-    const [matchedAnjab, setMatchedAnjab] = useState<{
-        jabatan_id: string;
-        nama_jabatan: string;
-        similarity: number;
-        confidence: string;
-    } | null>(null);
-    const [matchingSuggestions, setMatchingSuggestions] = useState<Array<{
+
+    // State untuk pemilihan Master Anjab
+    const [selectedAnjabId, setSelectedAnjabId] = useState<string | null>(null);
+    const [masterAnjabList, setMasterAnjabList] = useState<Array<{
         id: string;
         nama_jabatan: string;
-        similarity: number;
+        kode_jabatan?: string | null;
+        kelas_jabatan?: string | null;
     }>>([]);
-    const [checkingMatch, setCheckingMatch] = useState(false);
-    const [selectedAnjabId, setSelectedAnjabId] = useState<string | null>(null);
+    const [loadingMasterAnjab, setLoadingMasterAnjab] = useState(false);
+    const [showMasterPicker, setShowMasterPicker] = useState(false);
+
+    // Format ALL-CAPS master names into natural Title Case while preserving mixed-case & common acronyms
+    const formatJabatanDisplayName = (raw: string): string => {
+        const s = (raw || "").trim();
+        if (!s) return "";
+        const hasLower = /[a-z]/.test(s);
+        const hasUpper = /[A-Z]/.test(s);
+        if (hasLower && hasUpper) return s;
+
+        const lowerWords = new Set(["dan", "di", "ke", "dari", "yang", "atau", "untuk", "pada", "dalam", "atas"]);
+        const upperWords = new Set([
+            "DPD", "RI", "TI", "TIK", "SDM", "OKK", "TU", "JF", "BMN",
+            "APBN", "SPBE", "IT", "ASN", "PNS", "PPPK", "JPT", "SOTK",
+            "I", "II", "III", "IV", "V",
+        ]);
+
+        return s
+            .split(/\s+/)
+            .filter(Boolean)
+            .map((word, idx) => {
+                const upper = word.toUpperCase();
+                if (upperWords.has(upper)) return upper;
+                const lower = word.toLowerCase();
+                if (idx > 0 && lowerWords.has(lower)) return lower;
+                return lower.charAt(0).toUpperCase() + lower.slice(1);
+            })
+            .join(" ");
+    };
 
     // Utility functions tetap sama
     const toSlug = (s: string) => {
@@ -222,34 +574,37 @@ const AppSidebar: React.FC = () => {
         return out;
     }
 
-    const loadData = useCallback(async () => {
+    const loadData = useCallback(async (force = false) => {
+        if (navRef.current && anjabSubs.length > 0 && pendingScrollTopRef.current === null) {
+            pendingScrollTopRef.current = navRef.current.scrollTop;
+        }
         setLoadingAnjab(true);
         setAnjabError(null);
-            try {
-                const flat: APIRow[] = await getPetaJabatan(false, activeVersion);
-                setAnjabSubs(buildTreeFromFlat(flat));
-            } catch (e: any) {
-                setAnjabError(e?.message || "Gagal memuat Anjab");
-            } finally {
-                setLoadingAnjab(false);
-            }
-    }, [activeVersion]);
+        try {
+            const flat: APIRow[] = await getPetaJabatan(force, activeVersion);
+            setAnjabSubs(buildTreeFromFlat(flat));
+        } catch (e: any) {
+            setAnjabError(e?.message || "Gagal memuat Anjab");
+        } finally {
+            setLoadingAnjab(false);
+        }
+    }, [activeVersion, anjabSubs.length]);
 
     useEffect(() => {
         let cancelled = false;
         (async () => {
-            await loadData();
+            await loadData(false);
             if (cancelled) return;
         })();
         return () => {
             cancelled = true;
         };
-    }, [loadData]);
+    }, [activeVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    // Listen for custom event to refresh sidebar when new jabatan added
+    // Listen for custom event to refresh sidebar when jabatan added/edited/deleted
     useEffect(() => {
         const handleTreeUpdate = () => {
-            loadData();
+            loadData(true);
         };
         window.addEventListener('anjab-tree-updated', handleTreeUpdate);
         return () => {
@@ -258,28 +613,28 @@ const AppSidebar: React.FC = () => {
     }, [loadData]);
 
     const navItems: NavItem[] = useMemo(() => [
-        {icon: <GridIcon/>, name: "Homepage", path: "/", subItems: []},
+        { icon: <GridIcon />, name: "Homepage", path: "/", subItems: [] },
         ...(isAdmin ? [{
-            name: "Master Data", 
-            icon: <DocsIcon/>, 
+            name: "Master Data",
+            icon: <DocsIcon />,
             subItems: [
                 { id: "master-anjab", name: "Master Anjab", slug: "master-anjab", path: "/anjab/master" },
                 { id: "match-anjab", name: "Match Anjab", slug: "match-anjab", path: "/anjab/match" },
                 { id: "sync-pegawai", name: "Sinkronisasi Data Pegawai", slug: "sync-pegawai", path: "/sync-pegawai" }
             ]
         }] : []),
-        {name: "Anjab dan ABK", icon: <ListIcon/>, subItems: anjabSubs},
-        {name: "Peta Jabatan", icon: <GroupIcon/>, path: "/peta-jabatan", subItems: []},
-        ...((isAdmin || isAdminJf || isAdminAKK) ? [{ name: "Rekap Jabatan", icon: <PieChartIcon/>, path: "/dashboard", subItems: [] }] : []),
+        { name: "Anjab dan ABK", icon: <ListIcon />, subItems: anjabSubs },
+        { name: "Peta Jabatan", icon: <GroupIcon />, path: "/peta-jabatan", subItems: [] },
+        ...((isAdmin || isAdminJf || isAdminAKK) ? [{ name: "Rekap Jabatan", icon: <PieChartIcon />, path: "/dashboard", subItems: [] }] : []),
         ...((isAdmin || isAdminJf) ? [{
             name: "Dokumen",
-            icon: <DocsIcon/>,
+            icon: <DocsIcon />,
             subItems: [
                 { id: "rekom-jf", name: "Surat Rekomendasi JF", slug: "rekom-jf", path: "/rekom-jf" },
                 ...(isAdmin ? [{ id: "peraturan-terkait", name: "Peraturan Terkait", slug: "peraturan-terkait", path: "/peraturan-terkait" }] : [])
             ]
         }] : []),
-        {name: "Usulan Perbaikan Anjab dan ABK", icon: <MailIcon/>, path: "/feedback", subItems: []}
+        { name: "Usulan Perbaikan Anjab dan ABK", icon: <MailIcon />, path: "/feedback", subItems: [] }
     ], [isAdmin, isAdminJf, isAdminAKK, anjabSubs]);
     const othersItems: NavItem[] = [];
 
@@ -317,7 +672,7 @@ const AppSidebar: React.FC = () => {
             if (parent?.subItems) walk(parent.subItems);
         }
         setOpenNestedSubmenus((prev) => {
-            const next = {...prev};
+            const next = { ...prev };
             for (const key in closed) delete next[key];
             return next;
         });
@@ -326,7 +681,7 @@ const AppSidebar: React.FC = () => {
     const toggleNestedSubmenu = (path: string) => {
         if (!path) return;
         setOpenNestedSubmenus((prev) => {
-            const next = {...prev};
+            const next = { ...prev };
             if (next[path]) {
                 delete next[path];
                 collapseNestedChildren(path, navItems);
@@ -338,15 +693,9 @@ const AppSidebar: React.FC = () => {
     };
 
     const handleSubmenuToggle = (index: number, menuType: "main" | "others") => {
-        setOpenSubmenu((prevOpen) => {
-            const isSame = prevOpen?.type === menuType && prevOpen.index === index;
-            if (isSame) {
-                setOpenNestedSubmenus({});
-                return null;
-            }
-            setOpenNestedSubmenus({});
-            return {type: menuType, index};
-        });
+        const isSame = openSubmenu?.type === menuType && openSubmenu.index === index;
+        setOpenNestedSubmenus({});
+        setOpenSubmenu(isSame ? null : { type: menuType, index });
     };
 
     const handleDeleteNode = async (node: SubNavItem) => {
@@ -375,12 +724,28 @@ const AppSidebar: React.FC = () => {
             return;
         }
 
-        await loadData();
-        await Swal.fire({icon: "success", title: "Terhapus", timer: 1200, showConfirmButton: false});
+        if (navRef.current) {
+            pendingScrollTopRef.current = navRef.current.scrollTop;
+        }
+        const anjabMenuIdx = navItems.findIndex((item) => item.name === "Anjab dan ABK");
+        if (anjabMenuIdx !== -1) {
+            setOpenSubmenu({ type: "main", index: anjabMenuIdx });
+        }
+        setOpenNestedSubmenus((prev) => {
+            const next = { ...prev };
+            const prefix = `${node.path}/`;
+            for (const k of Object.keys(next)) {
+                if (k === node.path || k.startsWith(prefix)) delete next[k];
+            }
+            return next;
+        });
+
+        await loadData(true);
+        await Swal.fire({ icon: "success", title: "Terhapus", timer: 1200, showConfirmButton: false, returnFocus: false });
     };
 
     const fetchParentOptions = useCallback(async (currentId: string) => {
-        const res = await apiFetch("/api/peta-jabatan", {cache: "no-store"});
+        const res = await apiFetch(`/api/peta-jabatan?versi_id=${encodeURIComponent(activeVersion)}`, { cache: "no-store" });
         if (!res.ok) throw new Error("Gagal memuat pilihan parent");
         const flat: APIRow[] = await res.json();
 
@@ -425,7 +790,7 @@ const AppSidebar: React.FC = () => {
         pushTree(null, 0);
 
         const opts: Array<{ id: string | ""; label: string }> = [
-            {id: "", label: "-"},
+            { id: "", label: "-" },
             ...options,
         ];
 
@@ -444,7 +809,7 @@ const AppSidebar: React.FC = () => {
             currentIsPusat,
             currentJenisJabatan,
         };
-    }, []);
+    }, [activeVersion]);
 
     const openEditModal = useCallback(
         async (node: SubNavItem) => {
@@ -468,7 +833,7 @@ const AppSidebar: React.FC = () => {
 
                 // Fetch pejabat dari API
                 try {
-                    const res = await apiFetch(`/api/peta-jabatan?root_id=${node.id}`, {cache: "no-store"});
+                    const res = await apiFetch(`/api/peta-jabatan?root_id=${node.id}&versi_id=${encodeURIComponent(activeVersion)}`, { cache: "no-store" });
                     if (res.ok) {
                         const data: APIRow[] = await res.json();
                         const currentNode = data.find((r: APIRow) => r.id === node.id);
@@ -496,10 +861,10 @@ const AppSidebar: React.FC = () => {
 
                 setShowEdit(true);
             } catch (e: any) {
-                await Swal.fire({icon: "error", title: "Oops", text: sanitizeForAlert(e?.message) || "Gagal membuka editor"});
+                await Swal.fire({ icon: "error", title: "Oops", text: sanitizeForAlert(e?.message) || "Gagal membuka editor" });
             }
         },
-        [fetchParentOptions]
+        [fetchParentOptions, activeVersion]
     );
 
     const submitEdit = useCallback(async () => {
@@ -520,9 +885,9 @@ const AppSidebar: React.FC = () => {
             return;
         }
 
-    const is_pusat = editIsPusat === "true";
+        const is_pusat = editIsPusat === "true";
         const jenis_jabatan = editJenisJabatan || null;
-        
+
         // Filter dan trim pejabat, remove empty strings
         const pejabat_st = editNamaPejabatST
             .map(n => n.trim())
@@ -531,7 +896,7 @@ const AppSidebar: React.FC = () => {
             .map(n => n.trim())
             .filter(n => n.length > 0);
 
-        const body: any = {name, slug, parent_id, unit_kerja, is_pusat, jenis_jabatan, pejabat_st, pejabat_sk, versi_id: activeVersion};
+        const body: any = { name, slug, parent_id, unit_kerja, is_pusat, jenis_jabatan, pejabat_st, pejabat_sk, versi_id: activeVersion };
         if (editOrder.trim() !== "") {
             const parsed = Number(editOrder);
             if (!Number.isFinite(parsed)) {
@@ -546,7 +911,7 @@ const AppSidebar: React.FC = () => {
             setSaveErr(null);
             const res = await apiFetch(`/api/peta-jabatan/${encodeURIComponent(id)}`, {
                 method: "PATCH",
-                headers: {"Content-Type": "application/json"},
+                headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(body),
             });
             const json = await res.json().catch(() => ({}));
@@ -598,15 +963,61 @@ const AppSidebar: React.FC = () => {
             } catch {
             }
 
+            if (navRef.current) {
+                pendingScrollTopRef.current = navRef.current.scrollTop;
+            }
+            // Keep expanded submenu open even if slug/parent path changed
+            const curNodeForPath = editFor && findNodeById(editFor.id, anjabSubs);
+            if (curNodeForPath) {
+                let parentNavPath = "";
+                if (editParentId) {
+                    const parentNode = findNodeById(String(editParentId), anjabSubs);
+                    if (parentNode) parentNavPath = parentNode.path;
+                }
+                const oldFullNavPath = curNodeForPath.path;
+                const newFullNavPath = parentNavPath ? `${parentNavPath}/${slug}` : `anjab/${slug}`;
+                if (oldFullNavPath !== newFullNavPath) {
+                    setOpenNestedSubmenus((prev) => {
+                        const next = { ...prev };
+                        const oldPrefix = `${oldFullNavPath}/`;
+                        for (const k of Object.keys(prev)) {
+                            if (k === oldFullNavPath) {
+                                delete next[k];
+                                next[newFullNavPath] = true;
+                            } else if (k.startsWith(oldPrefix)) {
+                                const rel = k.slice(oldFullNavPath.length);
+                                delete next[k];
+                                next[`${newFullNavPath}${rel}`] = true;
+                            }
+                        }
+                        return next;
+                    });
+                }
+            }
+
             setShowEdit(false);
-            await loadData();
-            await Swal.fire({icon: "success", title: "Tersimpan", timer: 1000, showConfirmButton: false});
+            const anjabMenuIdx = navItems.findIndex((item) => item.name === "Anjab dan ABK");
+            if (anjabMenuIdx !== -1) {
+                setOpenSubmenu({ type: "main", index: anjabMenuIdx });
+            }
+            await loadData(true);
+            await Swal.fire({ icon: "success", title: "Tersimpan", timer: 1000, showConfirmButton: false, returnFocus: false });
         } catch (e: any) {
             setSaveErr(e?.message || "Gagal menyimpan perubahan.");
         } finally {
             setSaving(false);
         }
-    }, [editFor, editName, editSlug, editOrder, editParentId, editUnitKerja, editIsPusat, editJenisJabatan, editNamaPejabatST, editNamaPejabatSK, loadData, anjabSubs, activeVersion]);
+    }, [editFor, editName, editSlug, editOrder, editParentId, editUnitKerja, editIsPusat, editJenisJabatan, editNamaPejabatST, editNamaPejabatSK, loadData, anjabSubs, activeVersion, navItems]);
+
+    const applyMasterAnjabSelection = useCallback((anjab: { id: string; nama_jabatan: string }) => {
+        const formattedName = formatJabatanDisplayName(anjab.nama_jabatan || "");
+        setSelectedAnjabId(anjab.id);
+        setAddName(formattedName);
+        if (!slugTouched && formattedName) {
+            setAddSlug(toSlug(formattedName));
+        }
+        setShowMasterPicker(false);
+    }, [slugTouched]);
 
     const openAddModal = (parent: SubNavItem) => {
         setAddParentFor(parent);
@@ -618,60 +1029,27 @@ const AppSidebar: React.FC = () => {
         setAddIsPusat("true");
         setAddJenisJabatan("");
         setSlugTouched(false);
-        setMatchedAnjab(null);
-        setMatchingSuggestions([]);
         setSelectedAnjabId(null);
+        setShowMasterPicker(false);
         setShowAdd(true);
+
+        if (isAdmin) {
+            setLoadingMasterAnjab(true);
+            apiFetch("/api/anjab/list", { cache: "no-store" })
+                .then(async (res) => {
+                    if (!res.ok) return;
+                    const rows = await res.json();
+                    if (Array.isArray(rows)) {
+                        const sorted = [...rows]
+                            .filter((r) => r?.id && r?.nama_jabatan)
+                            .sort((a, b) => String(a.nama_jabatan).localeCompare(String(b.nama_jabatan), "id"));
+                        setMasterAnjabList(sorted);
+                    }
+                })
+                .catch(() => { })
+                .finally(() => setLoadingMasterAnjab(false));
+        }
     };
-
-    // Function untuk check matching anjab
-    const checkAnjabMatch = useCallback(async (namaJabatan: string) => {
-        if (!namaJabatan.trim() || namaJabatan.length < 3) {
-            setMatchedAnjab(null);
-            setMatchingSuggestions([]);
-            return;
-        }
-
-        setCheckingMatch(true);
-        try {
-            const res = await apiFetch(
-                `/api/anjab/match?nama_jabatan=${encodeURIComponent(namaJabatan.trim())}`,
-                { cache: "no-store" }
-            );
-            
-            if (!res.ok) {
-                setMatchedAnjab(null);
-                setMatchingSuggestions([]);
-                return;
-            }
-
-            const data = await res.json();
-            
-            if (data.match) {
-                setMatchedAnjab(data.match);
-                setMatchingSuggestions(data.alternatives || []);
-            } else {
-                setMatchedAnjab(null);
-                setMatchingSuggestions(data.suggestions || []);
-            }
-        } catch (e) {
-            setMatchedAnjab(null);
-            setMatchingSuggestions([]);
-        } finally {
-            setCheckingMatch(false);
-        }
-    }, []);
-
-    // Debounce untuk check matching
-    useEffect(() => {
-        if (!showAdd || !addName) return;
-        
-        const timer = setTimeout(() => {
-            checkAnjabMatch(addName);
-        }, 500);
-
-        return () => clearTimeout(timer);
-    }, [addName, showAdd, checkAnjabMatch]);
 
     const submitAdd = useCallback(async () => {
         if (!addParentFor) return;
@@ -689,18 +1067,15 @@ const AppSidebar: React.FC = () => {
             return;
         }
 
-    const is_pusat = addIsPusat === "true";
+        const is_pusat = addIsPusat === "true";
         const jenis_jabatan = addJenisJabatan || null;
 
-        const body: any = {parent_id, nama_jabatan, slug, unit_kerja, is_pusat, jenis_jabatan};
-        
-        // Prioritas: selectedAnjabId (manual) > matchedAnjab (auto)
+        const body: any = { parent_id, nama_jabatan, slug, unit_kerja, is_pusat, jenis_jabatan, versi_id: activeVersion };
+
         if (selectedAnjabId) {
             body.jabatan_id = selectedAnjabId;
-        } else if (matchedAnjab) {
-            body.jabatan_id = matchedAnjab.jabatan_id;
         }
-        
+
         if (addOrder.trim() !== "") {
             const parsed = Number(addOrder);
             if (!Number.isFinite(parsed)) {
@@ -715,7 +1090,7 @@ const AppSidebar: React.FC = () => {
             setAddErr(null);
             const res = await apiFetch("/api/peta-jabatan", {
                 method: "POST",
-                headers: {"Content-Type": "application/json"},
+                headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(body),
             });
             const json = await res.json().catch(() => ({}));
@@ -732,25 +1107,37 @@ const AppSidebar: React.FC = () => {
             } catch {
             }
 
+            if (navRef.current) {
+                pendingScrollTopRef.current = navRef.current.scrollTop;
+            }
+            if (addParentFor?.path) {
+                setOpenNestedSubmenus((prev) => ({ ...prev, [addParentFor.path]: true }));
+            }
+            const anjabMenuIdx = navItems.findIndex((item) => item.name === "Anjab dan ABK");
+            if (anjabMenuIdx !== -1) {
+                setOpenSubmenu({ type: "main", index: anjabMenuIdx });
+            }
             setShowAdd(false);
-            await loadData();
-            
+            await loadData(true);
+
             // Tentukan nama anjab yang digunakan
             let usedAnjabName = null;
             if (selectedAnjabId) {
-                // User memilih manual dari suggestions
-                const selected = matchingSuggestions.find(s => s.id === selectedAnjabId);
-                usedAnjabName = selected?.nama_jabatan;
+                const selectedFromMaster = masterAnjabList.find(s => s.id === selectedAnjabId);
+                usedAnjabName = selectedFromMaster?.nama_jabatan
+                    ? formatJabatanDisplayName(selectedFromMaster.nama_jabatan)
+                    : null;
             } else if (json?.matched_anjab) {
-                // Auto-match dari backend
-                usedAnjabName = json.matched_anjab.nama_anjab;
+                usedAnjabName = json.matched_anjab.nama_anjab
+                    ? formatJabatanDisplayName(json.matched_anjab.nama_anjab)
+                    : null;
             }
-            
+
             // Tampilkan success message dengan info anjab jika ada
             if (usedAnjabName) {
                 await Swal.fire({
-                    icon: "success", 
-                    title: "Jabatan berhasil ditambah", 
+                    icon: "success",
+                    title: "Jabatan berhasil ditambah",
                     html: `<div class="text-sm">
                         <p class="mb-2">Jabatan <b>${nama_jabatan}</b> berhasil ditambahkan.</p>
                         <div class="bg-green-50 border border-green-200 text-green-700 rounded-lg px-3 py-2 mt-2">
@@ -758,21 +1145,23 @@ const AppSidebar: React.FC = () => {
                             <div class="mt-1">${usedAnjabName}</div>
                         </div>
                     </div>`,
-                    timer: 3000, 
-                    showConfirmButton: false
+                    timer: 3000,
+                    showConfirmButton: false,
+                    returnFocus: false
                 });
             } else {
                 await Swal.fire({
-                    icon: "success", 
-                    title: "Jabatan berhasil ditambah", 
+                    icon: "success",
+                    title: "Jabatan berhasil ditambah",
                     html: `<div class="text-sm">
                         <p class="mb-2">Jabatan <b>${nama_jabatan}</b> berhasil ditambahkan.</p>
                         <div class="bg-yellow-50 border border-yellow-200 text-yellow-700 rounded-lg px-3 py-2 mt-2 text-xs">
                             ⚠️ Tidak ada anjab yang cocok. Silakan tambahkan anjab master secara manual.
                         </div>
                     </div>`,
-                    timer: 3000, 
-                    showConfirmButton: false
+                    timer: 3000,
+                    showConfirmButton: false,
+                    returnFocus: false
                 });
             }
         } catch (e: any) {
@@ -780,14 +1169,19 @@ const AppSidebar: React.FC = () => {
         } finally {
             setAdding(false);
         }
-    }, [addParentFor, addName, addSlug, addOrder, addUnitKerja, addIsPusat, addJenisJabatan, selectedAnjabId, matchedAnjab, matchingSuggestions, loadData, activeVersion]);
+    }, [addParentFor, addName, addSlug, addOrder, addUnitKerja, addIsPusat, addJenisJabatan, selectedAnjabId, masterAnjabList, loadData, activeVersion, navItems]);
 
-    // Auto-scroll to active item in sidebar
+    // Auto-scroll to active item only when navigating to a new route (not when restoring/refreshing in place)
     useEffect(() => {
         if (!pathname || pathname === '/') return;
-        
+        if (skipNextPathScrollRef.current) {
+            skipNextPathScrollRef.current = false;
+            return;
+        }
+
         // Wait for DOM to update and submenu animations to complete
         const timer = setTimeout(() => {
+            if (pendingScrollTopRef.current !== null) return;
             const activeLink = document.querySelector('aside a.bg-brand-50.text-brand-700') as HTMLElement;
             if (activeLink) {
                 const nav = activeLink.closest('nav') as HTMLElement;
@@ -796,10 +1190,10 @@ const AppSidebar: React.FC = () => {
                     const linkRect = activeLink.getBoundingClientRect();
                     const scrollTop = nav.scrollTop;
                     const targetScroll = scrollTop + (linkRect.top - navRect.top) - (navRect.height / 2) + (linkRect.height / 2);
-                    
-                    nav.scrollTo({ 
-                        top: targetScroll, 
-                        behavior: 'smooth' 
+
+                    nav.scrollTo({
+                        top: targetScroll,
+                        behavior: 'smooth'
                     });
                 }
             }
@@ -808,229 +1202,27 @@ const AppSidebar: React.FC = () => {
         return () => clearTimeout(timer);
     }, [pathname]);
 
-    const NodeActionsButton: React.FC<{ node: SubNavItem }> = ({node}) => {
-        if (!isAdmin && !isAdminAKK) return null;
-        const [open, setOpen] = useState(false);
-        const btnRef = useRef<HTMLButtonElement | null>(null);
-        const menuRef = useRef<HTMLDivElement | null>(null);
-        const [pos, setPos] = useState<{ top: number; left: number }>({top: -9999, left: -9999});
-
-        const placeMenu = useCallback(() => {
-            const el = btnRef.current;
-            if (!el) return;
-            const r = el.getBoundingClientRect();
-            const menuW = 176;
-            const menuH = (menuRef.current?.offsetHeight ?? 140) + 2;
-            const gap = 6;
-
-            let left = r.right - menuW;
-            left = Math.max(8, Math.min(left, window.innerWidth - 8 - menuW));
-
-            const flipUp = window.innerHeight - r.bottom < menuH + 12;
-            const top = flipUp ? r.top - gap - menuH : r.bottom + gap;
-
-            setPos({top, left});
-        }, []);
-
-        const trap = (e: React.SyntheticEvent) => {
-            e.preventDefault();
-            e.stopPropagation();
-        };
-
-        useEffect(() => {
-            if (!open) return;
-            placeMenu();
-            const onScrollResize = () => placeMenu();
-            window.addEventListener("scroll", onScrollResize, true);
-            window.addEventListener("resize", onScrollResize);
-            const onDocDown = (e: MouseEvent) => {
-                const t = e.target as Node;
-                if (btnRef.current?.contains(t)) return;
-                if (menuRef.current?.contains(t)) return;
-                setOpen(false);
-            };
-            document.addEventListener("mousedown", onDocDown);
-            return () => {
-                window.removeEventListener("scroll", onScrollResize, true);
-                window.removeEventListener("resize", onScrollResize);
-                document.removeEventListener("mousedown", onDocDown);
-            };
-        }, [open, placeMenu]);
-
-        return (
-            <>
-                <button
-                    ref={btnRef}
-                    type="button"
-                    onPointerDown={trap}
-                    onMouseDown={trap}
-                    onClick={(e) => {
-                        trap(e);
-                        setOpen((v) => !v);
-                    }}
-                    className="relative z-50 w-6 h-6 flex items-center justify-center rounded hover:bg-gray-100 dark:hover:bg-gray-700/50 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300 transition-all flex-shrink-0 opacity-60 hover:opacity-100"
-                    aria-label="Node actions"
-                    title="Aksi"
-                >
-                    <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
-                        <circle cx="5" cy="12" r="1.5"/>
-                        <circle cx="12" cy="12" r="1.5"/>
-                        <circle cx="19" cy="12" r="1.5"/>
-                    </svg>
-                </button>
-
-                {open &&
-                    createPortal(
-                        <div
-                            ref={menuRef}
-                            style={{position: "fixed", top: pos.top, left: pos.left, width: 176, zIndex: 2000}}
-                            className="rounded-xl border border-gray-200 bg-white shadow-lg text-sm overflow-hidden"
-                            onPointerDown={(e) => e.stopPropagation()}
-                            onMouseDown={(e) => e.stopPropagation()}
-                            onClick={(e) => e.stopPropagation()}
-                        >
-                            <button
-                                type="button"
-                                onMouseDown={(e) => {
-                                    e.preventDefault();
-                                }}
-                                onClick={async (e) => {
-                                    e.preventDefault();
-                                    setOpen(false);
-                                    await openEditModal(node);
-                                }}
-                                className="w-full text-left px-3 py-2 hover:bg-brand-50 hover:text-brand-700 transition-colors"
-                            >
-                                Edit Jabatan
-                            </button>
-                            {isAdmin && (
-                                <button
-                                    type="button"
-                                    onMouseDown={(e) => {
-                                        e.preventDefault();
-                                    }}
-                                    onClick={(e) => {
-                                        e.preventDefault();
-                                        setOpen(false);
-                                        openAddModal(node);
-                                    }}
-                                    className="w-full text-left px-3 py-2 hover:bg-brand-50 hover:text-brand-700 transition-colors"
-                                >
-                                    Tambah Jabatan
-                                </button>
-                            )}
-                            {isAdmin && (
-                                <>
-                                    <div className="h-px bg-gray-100"/>
-                                    <button
-                                        type="button"
-                                        onMouseDown={(e) => {
-                                            e.preventDefault();
-                                        }}
-                                        onClick={(e) => {
-                                            e.preventDefault();
-                                            setOpen(false);
-                                            handleDeleteNode(node);
-                                        }}
-                                        className="w-full text-left px-3 py-2 text-red-600 hover:bg-red-50 transition-colors"
-                                    >
-                                        Hapus Jabatan
-                                    </button>
-                                </>
-                            )}
-                        </div>,
-                        document.body
-                    )}
-            </>
-        );
-    };
-
-    // Memoized SubMenuItem component untuk performa lebih baik
-    const SubMenuItem = React.memo<{
-        subItem: SubNavItem;
-        level: number;
-        parentName?: string;
-    }>(({ subItem, level, parentName }) => {
-        const hasSubItems = !!subItem.subItems?.length;
-        const isNestedOpen = openNestedSubmenus[subItem.path];
-        const href = `/${(subItem.path || "").replace(/^\/+/, "")}`;
-        const showDotsMenu = parentName === "Anjab dan ABK"; // Only show dots menu for Anjab dan ABK children
-
-        return (
-            <li key={`${subItem.path}-${subItem.id}`}>
-                {hasSubItems ? (
-                    <div>
-                        <div className="relative isolate flex items-start min-w-0 group pr-2">
-                            <Link
-                                href={href}
-                                onClick={closeMobileSidebar}
-                                className={`relative z-0 flex-1 min-w-0 block px-3 py-2 rounded-md text-sm transition-colors ${
-                                    isExactActive(subItem.path)
-                                        ? "bg-brand-50 text-brand-700 font-medium"
-                                        : "text-gray-700 hover:bg-gray-50"
-                                }`}
-                                title={`${subItem.name}${subItem.unit_kerja ? ' - ' + subItem.unit_kerja : ''}`}
-                            >
-                                <div className="leading-relaxed break-words hyphens-auto" style={{wordBreak: 'break-word', overflowWrap: 'break-word'}}>
-                                    {subItem.name}
-                                </div>
-                            </Link>
-                            <div className="flex items-start flex-shrink-0 ml-2 pt-2 gap-1">
-                                <button
-                                    onClick={() => toggleNestedSubmenu(subItem.path)}
-                                    className="p-1 hover:bg-gray-100 rounded transition-colors"
-                                    aria-label="toggle"
-                                    title="Expand/Collapse"
-                                >
-                                    <ChevronDownIcon
-                                        className={`w-4 h-4 transition-transform duration-300 text-gray-500 ${isNestedOpen ? "rotate-180" : ""}`}
-                                    />
-                                </button>
-                                {showDotsMenu && <NodeActionsButton node={subItem}/>}
-                            </div>
-                        </div>
-                        {isNestedOpen && (
-                            <div className="transition-all duration-300 ease-in-out">
-                                {renderSubItems(subItem.subItems ?? [], level + 1, parentName)}
-                            </div>
-                        )}
-                    </div>
-                ) : (
-                    <div className="relative isolate flex items-start min-w-0 group pr-2">
-                        <Link
-                            href={href}
-                            onClick={closeMobileSidebar}
-                            className={`relative z-0 flex-1 min-w-0 block px-3 py-2 rounded-md text-sm transition-colors ${
-                                isExactActive(subItem.path)
-                                    ? "bg-brand-50 text-brand-700 font-medium"
-                                    : "text-gray-700 hover:bg-gray-50"
-                            }`}
-                            title={`${subItem.name}${subItem.unit_kerja ? ' - ' + subItem.unit_kerja : ''}`}
-                        >
-                            <div className="leading-relaxed break-words hyphens-auto" style={{wordBreak: 'break-word', overflowWrap: 'break-word'}}>
-                                {subItem.name}
-                            </div>
-                        </Link>
-                        {showDotsMenu && (
-                            <div className="flex-shrink-0 ml-2 pt-2">
-                                <NodeActionsButton node={subItem}/>
-                            </div>
-                        )}
-                    </div>
-                )}
-            </li>
-        );
-    });
-
-    SubMenuItem.displayName = 'SubMenuItem';
-
-    const renderSubItems = (subItems: SubNavItem[], level: number = 0, parentName?: string) => (
+    const renderSubItems = useCallback((subItems: SubNavItem[], level: number = 0, parentName?: string) => (
         <ul className={`mt-1 space-y-1 ${level === 0 ? "ml-9" : "ml-4"}`}>
             {subItems.map((subItem) => (
-                <SubMenuItem key={`${subItem.path}-${subItem.id}`} subItem={subItem} level={level} parentName={parentName} />
+                <SidebarSubMenuItem
+                    key={subItem.id || `${subItem.path}-${subItem.slug}`}
+                    subItem={subItem}
+                    level={level}
+                    parentName={parentName}
+                    openNestedSubmenus={openNestedSubmenus}
+                    isExactActive={isExactActive}
+                    onToggleNested={toggleNestedSubmenu}
+                    onCloseMobile={closeMobileSidebar}
+                    canManageNodes={!!(isAdmin || isAdminAKK)}
+                    isAdmin={!!isAdmin}
+                    onEditNode={openEditModal}
+                    onAddNode={openAddModal}
+                    onDeleteNode={handleDeleteNode}
+                />
             ))}
         </ul>
-    );
+    ), [openNestedSubmenus, isExactActive, isAdmin, isAdminAKK, openEditModal]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const renderMenuItems = (items: NavItem[], menuType: "main" | "others") => (
         <ul className="flex flex-col gap-1">
@@ -1043,35 +1235,24 @@ const AppSidebar: React.FC = () => {
                         {hasChildren ? (
                             <>
                                 <button
-                                    onClick={() =>
-                                        setOpenSubmenu((prev) => {
-                                            const same = prev?.type === menuType && prev.index === index;
-                                            if (same) {
-                                                setOpenNestedSubmenus({});
-                                                return null;
-                                            }
-                                            setOpenNestedSubmenus({});
-                                            return {type: menuType, index};
-                                        })
-                                    }
-                                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-sm transition-colors ${
-                                        openSubmenu?.type === menuType && openSubmenu.index === index
-                                            ? "bg-brand-50 text-brand-700 font-medium"
-                                            : "text-gray-700 hover:bg-gray-50"
-                                    } ${!isExpanded && !isHovered ? "lg:justify-center" : "lg:justify-start"}`}
+                                    type="button"
+                                    onClick={() => handleSubmenuToggle(index, menuType)}
+                                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-sm transition-colors ${openSubmenu?.type === menuType && openSubmenu.index === index
+                                        ? "bg-brand-50 text-brand-700 font-medium"
+                                        : "text-gray-700 hover:bg-gray-50"
+                                        } ${!isExpanded && !isHovered ? "lg:justify-center" : "lg:justify-start"}`}
                                 >
                                     <span className="flex-shrink-0">{nav.icon}</span>
                                     {(isExpanded || isHovered || isMobileOpen) && (
                                         <>
-                                            <span className="flex-1 text-left leading-relaxed break-words hyphens-auto" style={{wordBreak: 'break-word'}}>
+                                            <span className="flex-1 text-left leading-relaxed break-words hyphens-auto" style={{ wordBreak: 'break-word' }}>
                                                 {nav.name}
                                                 {isAnjab && loadingAnjab && <span className="ml-2 text-xs text-gray-400">(loading…)</span>}
                                                 {isAnjab && anjabError && <span className="ml-2 text-xs text-red-500">({anjabError})</span>}
                                             </span>
                                             <ChevronDownIcon
-                                                className={`w-4 h-4 flex-shrink-0 transition-transform duration-300 ${
-                                                    openSubmenu?.type === menuType && openSubmenu.index === index ? "rotate-180 text-brand-600" : ""
-                                                }`}
+                                                className={`w-4 h-4 flex-shrink-0 transition-transform duration-300 ${openSubmenu?.type === menuType && openSubmenu.index === index ? "rotate-180 text-brand-600" : ""
+                                                    }`}
                                             />
                                         </>
                                     )}
@@ -1090,15 +1271,14 @@ const AppSidebar: React.FC = () => {
                             <Link
                                 href={nav.path || "/"}
                                 onClick={closeMobileSidebar}
-                                className={`flex items-center gap-3 px-3 py-2.5 rounded-md text-sm transition-colors ${
-                                    isExactActive(nav.path)
-                                        ? "bg-brand-50 text-brand-700 font-medium"
-                                        : "text-gray-700 hover:bg-gray-50"
-                                } ${!isExpanded && !isHovered ? "lg:justify-center" : "lg:justify-start"}`}
+                                className={`flex items-center gap-3 px-3 py-2.5 rounded-md text-sm transition-colors ${isExactActive(nav.path)
+                                    ? "bg-brand-50 text-brand-700 font-medium"
+                                    : "text-gray-700 hover:bg-gray-50"
+                                    } ${!isExpanded && !isHovered ? "lg:justify-center" : "lg:justify-start"}`}
                             >
                                 <span className="flex-shrink-0">{nav.icon}</span>
                                 {(isExpanded || isHovered || isMobileOpen) && (
-                                    <span className="flex-1 text-left leading-relaxed break-words hyphens-auto" style={{wordBreak: 'break-word'}}>
+                                    <span className="flex-1 text-left leading-relaxed break-words hyphens-auto" style={{ wordBreak: 'break-word' }}>
                                         {nav.name}
                                     </span>
                                 )}
@@ -1111,11 +1291,23 @@ const AppSidebar: React.FC = () => {
     );
 
     useEffect(() => {
+        const pathChanged = lastSyncedPathnameRef.current !== pathname;
+        const waitingForAnjabTree =
+            pathname.startsWith("/anjab") &&
+            !pathname.startsWith("/anjab/master") &&
+            !pathname.startsWith("/anjab/match") &&
+            !pathname.startsWith("/anjab/edit") &&
+            anjabSubs.length === 0;
+        if (!pathChanged) return;
+        if (!waitingForAnjabTree) {
+            lastSyncedPathnameRef.current = pathname;
+        }
+
         const expandNested = (items: SubNavItem[]) => {
             items.forEach((item) => {
                 const href = `/${(item.path || "").replace(/^\/+/, "")}`;
                 if (pathname.startsWith(href)) {
-                    setOpenNestedSubmenus((prev) => ({...prev, [item.path]: true}));
+                    setOpenNestedSubmenus((prev) => ({ ...prev, [item.path]: true }));
                 }
                 if (item.subItems) expandNested(item.subItems);
             });
@@ -1132,13 +1324,50 @@ const AppSidebar: React.FC = () => {
                         });
 
                     if (active(nav.subItems)) {
-                        setOpenSubmenu({type: menuType, index});
+                        setOpenSubmenu({ type: menuType, index });
                         expandNested(nav.subItems);
                     }
                 }
             });
         });
     }, [pathname, anjabSubs]);
+
+    // Restore initial saved sidebar state once tree loads, and restore scrollTop after in-place refreshes
+    useLayoutEffect(() => {
+        if (!anjabSubs.length) return;
+
+        if (!initialScrollRestoredRef.current) {
+            initialScrollRestoredRef.current = true;
+            const saved = readSavedSidebarState();
+            if (saved && saved.versiId === activeVersion) {
+                if (saved.openSubmenu) setOpenSubmenu(saved.openSubmenu);
+                if (saved.openNestedSubmenus && Object.keys(saved.openNestedSubmenus).length > 0) {
+                    setOpenNestedSubmenus((prev) => ({ ...saved.openNestedSubmenus, ...prev }));
+                }
+                if (saved.pathname === pathname && saved.scrollTop > 0) {
+                    skipNextPathScrollRef.current = true;
+                    pendingScrollTopRef.current = saved.scrollTop;
+                }
+            }
+        }
+
+        if (pendingScrollTopRef.current !== null && navRef.current) {
+            const target = pendingScrollTopRef.current;
+            navRef.current.scrollTop = target;
+            requestAnimationFrame(() => {
+                if (navRef.current) {
+                    navRef.current.scrollTop = target;
+                }
+                pendingScrollTopRef.current = null;
+            });
+        }
+    }, [anjabSubs, openSubmenu, openNestedSubmenus, activeVersion, pathname]);
+
+    // Persist expanded folders whenever user opens/collapses them
+    useEffect(() => {
+        if (!initialScrollRestoredRef.current) return;
+        persistSidebarState();
+    }, [openSubmenu, openNestedSubmenus, persistSidebarState]);
 
     useEffect(() => {
         if (!isAdmin || !anjabSubs.length) return;
@@ -1174,7 +1403,7 @@ const AppSidebar: React.FC = () => {
                     <Link href="/" className="flex flex-col items-center">
                         {isExpanded || isHovered || isMobileOpen ? (
                             <>
-                                <Image className="dark:hidden" src="/images/logo/pandawa-icon.png" alt="Logo" width={80} height={80}/>
+                                <Image className="dark:hidden" src="/images/logo/pandawa-icon.png" alt="Logo" width={80} height={80} />
                                 <Image
                                     className="hidden dark:block"
                                     src="/images/logo/pandawa-icon.png"
@@ -1189,13 +1418,17 @@ const AppSidebar: React.FC = () => {
                                 </div>
                             </>
                         ) : (
-                            <Image src="/images/logo/pandawa-icon.png" alt="Logo" width={40} height={40}/>
+                            <Image src="/images/logo/pandawa-icon.png" alt="Logo" width={40} height={40} />
                         )}
                     </Link>
                 </div>
 
                 <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-                    <nav className="flex-1 overflow-y-auto overflow-x-hidden px-2 sidebar-scrollbar">
+                    <nav
+                        ref={navRef}
+                        onScroll={() => persistSidebarState()}
+                        className="flex-1 overflow-y-auto overflow-x-hidden px-2 sidebar-scrollbar"
+                    >
                         <div className="flex flex-col pb-6">
                             <div>
                                 {(isExpanded || isHovered || isMobileOpen) && (
@@ -1231,7 +1464,7 @@ const AppSidebar: React.FC = () => {
                             {/* Banner untuk admin-akk */}
                             {!isAdmin && isAdminAKK && (
                                 <div className="mb-4 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2.5 text-xs text-amber-700 flex items-start gap-2">
-                                    <svg className="w-4 h-4 mt-0.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                                    <svg className="w-4 h-4 mt-0.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
                                     <span>Anda hanya dapat mengubah <b>Nama Pejabat</b>. Field lainnya dinonaktifkan untuk role Anda.</span>
                                 </div>
                             )}
@@ -1309,7 +1542,7 @@ const AppSidebar: React.FC = () => {
                                             (Bezetting: {(editMode === "ST" ? editNamaPejabatST : editNamaPejabatSK).filter(n => n.trim()).length})
                                         </span>
                                     </label>
-                                    
+
                                     <div className="flex bg-gray-100 p-1 rounded-lg mb-3">
                                         <button type="button" onClick={() => setEditMode("ST")} className={`flex-1 text-sm py-1.5 rounded-md font-medium transition-colors ${editMode === "ST" ? "bg-white shadow text-gray-900" : "text-gray-500 hover:text-gray-700"}`}>Surat Tugas</button>
                                         <button type="button" onClick={() => setEditMode("SK")} className={`flex-1 text-sm py-1.5 rounded-md font-medium transition-colors ${editMode === "SK" ? "bg-white shadow text-gray-900" : "text-gray-500 hover:text-gray-700"}`}>Surat Keputusan</button>
@@ -1406,8 +1639,8 @@ const AppSidebar: React.FC = () => {
                         </div>
 
                         <div className="px-5 py-4 flex justify-end gap-2 border-t border-gray-100">
-                            <button 
-                                className="px-4 py-2 rounded-lg text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 transition-colors" 
+                            <button
+                                className="px-4 py-2 rounded-lg text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 transition-colors"
                                 onClick={() => setShowEdit(false)}
                             >
                                 Batal
@@ -1434,133 +1667,81 @@ const AppSidebar: React.FC = () => {
                         <div className="px-5 py-4 overflow-y-auto">
                             <div className="grid grid-cols-1 gap-4">
                                 <div>
-                                    <label className="text-sm font-medium text-gray-700 block mb-1.5">Nama</label>
-                                    <input
-                                        className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent"
-                                        value={addName}
-                                        onChange={(e) => {
-                                            const v = e.target.value;
-                                            setAddName(v);
-                                            if (!slugTouched && v.trim()) {
-                                                setAddSlug(toSlug(v));
+                                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                                        <label className="text-sm font-medium text-gray-700">Nama</label>
+                                        {isAdmin && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setShowMasterPicker((v) => !v)}
+                                                className="text-xs font-medium text-brand-600 hover:text-brand-700 underline"
+                                            >
+                                                {showMasterPicker ? "Ketik manual" : "+ Pilih dari Master Anjab"}
+                                            </button>
+                                        )}
+                                    </div>
+
+                                    {isAdmin && showMasterPicker ? (
+                                        <CustomSelect
+                                            value={selectedAnjabId ?? ""}
+                                            onChange={(val) => {
+                                                if (!val) {
+                                                    setSelectedAnjabId(null);
+                                                    setShowMasterPicker(false);
+                                                    return;
+                                                }
+                                                const picked = masterAnjabList.find((item) => item.id === val);
+                                                if (picked) {
+                                                    applyMasterAnjabSelection(picked);
+                                                }
+                                            }}
+                                            options={masterAnjabList.map((item) => ({
+                                                value: item.id,
+                                                label: formatJabatanDisplayName(item.nama_jabatan),
+                                            }))}
+                                            placeholder={
+                                                loadingMasterAnjab
+                                                    ? "Memuat daftar Master Anjab..."
+                                                    : "Cari & pilih dari Master Anjab..."
                                             }
-                                        }}
-                                        autoFocus
-                                        placeholder="Masukkan nama jabatan"
-                                    />
+                                            searchable={true}
+                                        />
+                                    ) : (
+                                        <input
+                                            className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent"
+                                            value={addName}
+                                            onChange={(e) => {
+                                                const v = e.target.value;
+                                                setAddName(v);
+                                                if (!slugTouched) {
+                                                    setAddSlug(v.trim() ? toSlug(v) : "");
+                                                }
+                                            }}
+                                            autoFocus
+                                            placeholder="Masukkan nama jabatan"
+                                        />
+                                    )}
                                 </div>
 
-                                {/* Anjab Match Indicator */}
-                                {checkingMatch && (
-                                    <div className="text-xs text-gray-500 bg-gray-50 border border-gray-200 rounded-lg px-3 py-2 flex items-center gap-2">
-                                        <svg className="animate-spin h-4 w-4 text-brand-500" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                                            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                                        </svg>
-                                        Mencari anjab yang cocok...
-                                    </div>
-                                )}
-
-                                {!checkingMatch && matchedAnjab && (
-                                    <div className={`text-xs border rounded-lg px-3 py-2 ${
-                                        matchedAnjab.confidence === 'high' 
-                                            ? 'bg-green-50 border-green-200 text-green-700' 
-                                            : 'bg-blue-50 border-blue-200 text-blue-700'
-                                    }`}>
-                                        <div className="flex items-start gap-2">
-                                            <svg className="w-4 h-4 mt-0.5 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20">
-                                                <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd"/>
-                                            </svg>
-                                            <div className="flex-1">
-                                                <div className="font-medium">
-                                                    {matchedAnjab.confidence === 'high' ? '✓ Anjab cocok ditemukan!' : 'Anjab mirip ditemukan'}
-                                                </div>
-                                                <div className="mt-1">{matchedAnjab.nama_jabatan}</div>
-                                                <div className="mt-0.5 text-xs opacity-75">
-                                                    Kemiripan: {(matchedAnjab.similarity * 100).toFixed(0)}%
-                                                </div>
-                                                {matchingSuggestions.length > 0 && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => {
-                                                            // Override dengan suggestions
-                                                            setMatchedAnjab(null);
-                                                        }}
-                                                        className="mt-2 text-xs underline hover:no-underline"
-                                                    >
-                                                        Pilih anjab lain dari saran
-                                                    </button>
-                                                )}
-                                            </div>
-                                        </div>
-                                    </div>
-                                )}
-
-                                {!checkingMatch && !matchedAnjab && matchingSuggestions.length > 0 && (
-                                    <div className="bg-yellow-50 border-2 border-yellow-300 rounded-lg p-3">
-                                        <div className="flex items-start gap-2 mb-3">
-                                            <svg className="w-5 h-5 text-yellow-600 flex-shrink-0 mt-0.5" fill="currentColor" viewBox="0 0 20 20">
-                                                <path fillRule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clipRule="evenodd"/>
-                                            </svg>
-                                            <div className="flex-1">
-                                                <div className="font-semibold text-yellow-800 text-sm mb-1">⚠️ Tidak ada anjab yang cocok</div>
-                                                <div className="text-xs text-yellow-700">Pilih salah satu anjab yang mirip di bawah ini:</div>
-                                            </div>
-                                        </div>
-                                        
-                                        <div className="space-y-2">
-                                            {matchingSuggestions.slice(0, 5).map((sug) => (
-                                                <button
-                                                    key={sug.id}
-                                                    type="button"
-                                                    onClick={() => {
-                                                        setSelectedAnjabId(sug.id);
-                                                    }}
-                                                    className={`w-full text-left px-3 py-2.5 rounded-lg text-sm transition-all ${
-                                                        selectedAnjabId === sug.id
-                                                            ? 'bg-brand-600 border-2 border-brand-700 text-white font-semibold shadow-md'
-                                                            : 'bg-white border-2 border-gray-300 text-gray-800 hover:border-brand-400 hover:bg-brand-50 hover:shadow'
-                                                    }`}
-                                                >
-                                                    <div className="flex items-center justify-between gap-2">
-                                                        <div className="flex-1">
-                                                            <div className={`font-medium ${selectedAnjabId === sug.id ? 'text-white' : 'text-gray-900'}`}>
-                                                                {sug.nama_jabatan}
-                                                            </div>
-                                                            <div className={`text-xs mt-1 ${selectedAnjabId === sug.id ? 'text-brand-100' : 'text-gray-600'}`}>
-                                                                Kemiripan: {(sug.similarity * 100).toFixed(0)}%
-                                                            </div>
-                                                        </div>
-                                                        {selectedAnjabId === sug.id && (
-                                                            <div className="flex-shrink-0">
-                                                                <svg className="w-6 h-6 text-white" fill="currentColor" viewBox="0 0 20 20">
-                                                                    <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd"/>
-                                                                </svg>
-                                                            </div>
-                                                        )}
-                                                    </div>
-                                                </button>
-                                            ))}
-                                        </div>
-                                        
-                                        {selectedAnjabId && (
-                                            <div className="mt-3 pt-3 border-t border-yellow-300">
-                                                <div className="flex items-center justify-between">
-                                                    <div className="text-xs text-yellow-800 font-medium">
-                                                        ✓ Anjab dipilih: {matchingSuggestions.find(s => s.id === selectedAnjabId)?.nama_jabatan}
-                                                    </div>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => {
-                                                            setSelectedAnjabId(null);
-                                                        }}
-                                                        className="text-xs text-brand-700 hover:text-brand-900 underline font-medium"
-                                                    >
-                                                        Batal
-                                                    </button>
+                                {selectedAnjabId && (
+                                    <div className="text-xs border rounded-lg px-3 py-2 bg-green-50 border-green-200 text-green-700">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <div className="flex-1 min-w-0">
+                                                <div className="font-medium">✓ Terhubung ke Master Anjab</div>
+                                                <div className="mt-0.5 truncate">
+                                                    {formatJabatanDisplayName(
+                                                        masterAnjabList.find((s) => s.id === selectedAnjabId)?.nama_jabatan ||
+                                                        addName
+                                                    )}
                                                 </div>
                                             </div>
-                                        )}
+                                            <button
+                                                type="button"
+                                                onClick={() => setSelectedAnjabId(null)}
+                                                className="text-xs text-green-800 hover:text-green-950 underline font-medium shrink-0"
+                                            >
+                                                Batal Pilih
+                                            </button>
+                                        </div>
                                     </div>
                                 )}
 
@@ -1629,8 +1810,8 @@ const AppSidebar: React.FC = () => {
                         </div>
 
                         <div className="px-5 py-4 flex justify-end gap-2 border-t border-gray-100">
-                            <button 
-                                className="px-4 py-2 rounded-lg text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 transition-colors" 
+                            <button
+                                className="px-4 py-2 rounded-lg text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 transition-colors"
                                 onClick={() => setShowAdd(false)}
                             >
                                 Batal

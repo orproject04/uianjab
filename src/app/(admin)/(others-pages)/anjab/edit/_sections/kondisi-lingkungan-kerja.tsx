@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { useEffect, useRef, useState } from "react";
 import Swal from "sweetalert2";
@@ -6,6 +6,7 @@ import withReactContent from "sweetalert2-react-content";
 import Link from "next/link";
 import { apiFetch } from "@/lib/apiFetch";
 import EditSectionWrapper, { FormSection, FormActions } from "@/components/form/EditSectionWrapper";
+import SaveAllButton, { saveAllRows, showSaveSuccess } from "@/components/form/SaveAllButton";
 
 const MySwal = withReactContent(Swal);
 
@@ -31,6 +32,7 @@ export default function KondisiLingkunganKerjaForm({
     const [loading, setLoading] = useState(true);
     const [rows, setRows] = useState<KondisiRow[]>([]);
     const [saving, setSaving] = useState<number | "new" | null>(null);
+    const [savingAll, setSavingAll] = useState(false);
     const firstRef = useRef<HTMLInputElement>(null);
 
     function resolveFromStorage(vpath: string) {
@@ -103,46 +105,69 @@ export default function KondisiLingkunganKerjaForm({
         });
     }
 
-    async function saveRow(idx: number) {
-        const it = rows[idx];
+    function validateRow(it: KondisiRow): string | null {
+        if (!String(it.aspek ?? "").trim()) {
+            return "Aspek wajib diisi.";
+        }
+        return null;
+    }
+
+    async function persistRow(it: KondisiRow): Promise<KondisiRow> {
         const payload = {
             aspek: String(it.aspek ?? "").trim(),
             faktor: String(it.faktor ?? "").trim(),
         };
-        if (!payload.aspek) {
-            await MySwal.fire({ icon: "warning", title: "Validasi", text: "Aspek wajib diisi." });
+        const url = it.id > 0
+            ? `/api/anjab/${encodeURIComponent(resolvedId)}/kondisi-lingkungan-kerja/${it.id}`
+            : `/api/anjab/${encodeURIComponent(resolvedId)}/kondisi-lingkungan-kerja`;
+        const res = await apiFetch(url, {
+            method: it.id > 0 ? "PATCH" : "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+        });
+        const json = await res.json();
+        if (!res.ok || json?.error) throw new Error(json?.error || `HTTP ${res.status}`);
+        return {
+            ...it,
+            id: Number(json.data?.id) ?? (it.id > 0 ? it.id : 0),
+            jabatan_id: String(json.data?.jabatan_id ?? resolvedId),
+            aspek: String(json.data?.aspek ?? ""),
+            faktor: String(json.data?.faktor ?? ""),
+        };
+    }
+
+    async function saveRow(idx: number) {
+        const it = rows[idx];
+        const validationErr = validateRow(it);
+        if (validationErr) {
+            await MySwal.fire({ icon: "warning", title: "Validasi", text: validationErr });
             return;
         }
 
         setSaving(it.id > 0 ? it.id : "new");
         try {
-            let res: Response;
-            if (it.id > 0) {
-                res = await apiFetch(`/api/anjab/${encodeURIComponent(resolvedId)}/kondisi-lingkungan-kerja/${it.id}`, {
-                    method: "PATCH",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify(payload),
-                });
-            } else {
-                res = await apiFetch(`/api/anjab/${encodeURIComponent(resolvedId)}/kondisi-lingkungan-kerja`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify(payload),
-                });
-            }
-            const json = await res.json();
-            if (!res.ok || json?.error) throw new Error(json?.error || `HTTP ${res.status}`);
-            updateLocal(idx, {
-                id: Number(json.data?.id) ?? it.id,
-                jabatan_id: String(json.data?.jabatan_id ?? resolvedId),
-                aspek: String(json.data?.aspek ?? ""),
-                faktor: String(json.data?.faktor ?? ""),
-            });
-            await MySwal.fire({ icon: "success", title: "Tersimpan", text: "Kondisi Lingkungan Kerja disimpan." });
+            const updated = await persistRow(it);
+            updateLocal(idx, updated);
+            await showSaveSuccess("Tersimpan", "Kondisi Lingkungan Kerja disimpan.");
         } catch (e) {
             await MySwal.fire({ icon: "error", title: "Gagal menyimpan", text: String(e) });
         } finally {
             setSaving(null);
+        }
+    }
+
+    async function saveAll() {
+        setSavingAll(true);
+        try {
+            await saveAllRows({
+                rows,
+                itemLabel: "Kondisi Lingkungan Kerja",
+                validateRow: (row) => validateRow(row),
+                persistRow: (row) => persistRow(row),
+                onProgress: setRows,
+            });
+        } finally {
+            setSavingAll(false);
         }
     }
 
@@ -237,6 +262,7 @@ export default function KondisiLingkunganKerjaForm({
             }
             title="Kondisi Lingkungan Kerja"
             description="Kelola informasi kondisi lingkungan kerja untuk jabatan ini"
+            actions={rows.length > 0 ? <SaveAllButton count={rows.length} savingAll={savingAll} disabled={saving !== null} onClick={saveAll} /> : undefined}
         >
             {rows.length === 0 ? (
                 <div className="text-center py-12 px-4">
@@ -298,7 +324,7 @@ export default function KondisiLingkunganKerjaForm({
                                     <button
                                         type="button"
                                         onClick={() => saveRow(idx)}
-                                        disabled={saving === row.id || saving === "new"}
+                                        disabled={saving === row.id || saving === "new" || savingAll}
                                         className="px-4 py-2 bg-brand-500 text-white rounded-lg hover:bg-brand-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-2"
                                     >
                                         {saving === row.id || saving === "new" ? (
@@ -344,6 +370,7 @@ export default function KondisiLingkunganKerjaForm({
             )}
 
             <FormActions>
+                <SaveAllButton count={rows.length} savingAll={savingAll} disabled={saving !== null} onClick={saveAll} />
                 <Link 
                     href={viewerPath?.startsWith("master/") ? "/anjab/master" : `/anjab/${viewerPath}`}
                     className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors"

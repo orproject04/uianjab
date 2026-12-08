@@ -7,6 +7,7 @@ import withReactContent from "sweetalert2-react-content";
 import Link from "next/link";
 import { apiFetch } from "@/lib/apiFetch";
 import EditSectionWrapper, { FormSection, FormActions } from "@/components/form/EditSectionWrapper";
+import SaveAllButton, { saveAllRows, showSaveSuccess } from "@/components/form/SaveAllButton";
 
 const MySwal = withReactContent(Swal);
 
@@ -29,6 +30,7 @@ export default function WewenangForm({
     const [loading, setLoading] = useState(true);
     const [rows, setRows] = useState<WewenangRow[]>([]);
     const [saving, setSaving] = useState<number | "new" | null>(null);
+    const [savingAll, setSavingAll] = useState(false);
     const [lastError, setLastError] = useState<string | null>(null);
 
     const firstRef = useRef<HTMLTextAreaElement>(null);
@@ -115,48 +117,65 @@ export default function WewenangForm({
         });
     }
 
+    function validateRow(it: WewenangRow): string | null {
+        if (!String(it.uraian_wewenang ?? "").trim()) {
+            return "Uraian wajib diisi.";
+        }
+        return null;
+    }
+
+    async function persistRow(it: WewenangRow): Promise<WewenangRow> {
+        const payload = { uraian_wewenang: String(it.uraian_wewenang ?? "").trim() };
+        const url = it.id > 0
+            ? `/api/anjab/${encodeURIComponent(resolvedId)}/wewenang/${it.id}`
+            : `/api/anjab/${encodeURIComponent(resolvedId)}/wewenang`;
+        const res = await apiFetch(url, {
+            method: it.id > 0 ? "PATCH" : "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+        });
+        const json = await res.json();
+        if (!res.ok || json?.error) throw new Error(json?.error || `HTTP ${res.status}`);
+        return {
+            ...it,
+            id: Number(json.data?.id) ?? (it.id > 0 ? it.id : 0),
+            jabatan_id: json.data?.jabatan_id ?? resolvedId,
+            uraian_wewenang: String(json.data?.uraian_wewenang ?? ""),
+        };
+    }
+
     async function saveRow(idx: number) {
         const it = rows[idx];
-        const payload = { uraian_wewenang: String(it.uraian_wewenang ?? "").trim() };
-        if (!payload.uraian_wewenang) {
-            await MySwal.fire({ icon: "warning", title: "Validasi", text: "Uraian wajib diisi." });
+        const validationErr = validateRow(it);
+        if (validationErr) {
+            await MySwal.fire({ icon: "warning", title: "Validasi", text: validationErr });
             return;
         }
 
         setSaving(it.id > 0 ? it.id : "new");
         try {
-            if (it.id > 0) {
-                // PATCH
-                const res = await apiFetch(
-                    `/api/anjab/${encodeURIComponent(resolvedId)}/wewenang/${it.id}`,
-                    { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }
-                );
-                const json = await res.json();
-                if (!res.ok || json?.error) throw new Error(json?.error || `HTTP ${res.status}`);
-                updateLocal(idx, {
-                    id: Number(json.data?.id) ?? it.id,
-                    jabatan_id: json.data?.jabatan_id ?? resolvedId,
-                    uraian_wewenang: String(json.data?.uraian_wewenang ?? ""),
-                });
-            } else {
-                // POST
-                const res = await apiFetch(
-                    `/api/anjab/${encodeURIComponent(resolvedId)}/wewenang`,
-                    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }
-                );
-                const json = await res.json();
-                if (!res.ok || json?.error) throw new Error(json?.error || `HTTP ${res.status}`);
-                updateLocal(idx, {
-                    id: Number(json.data?.id) ?? 0,
-                    jabatan_id: json.data?.jabatan_id ?? resolvedId,
-                    uraian_wewenang: String(json.data?.uraian_wewenang ?? ""),
-                });
-            }
-            await MySwal.fire({ icon: "success", title: "Tersimpan", text: "Wewenang disimpan." });
+            const updated = await persistRow(it);
+            updateLocal(idx, updated);
+            await showSaveSuccess("Tersimpan", "Wewenang disimpan.");
         } catch (e) {
             await MySwal.fire({ icon: "error", title: "Gagal menyimpan", text: String(e) });
         } finally {
             setSaving(null);
+        }
+    }
+
+    async function saveAll() {
+        setSavingAll(true);
+        try {
+            await saveAllRows({
+                rows,
+                itemLabel: "Wewenang",
+                validateRow: (row) => validateRow(row),
+                persistRow: (row) => persistRow(row),
+                onProgress: setRows,
+            });
+        } finally {
+            setSavingAll(false);
         }
     }
 
@@ -252,6 +271,7 @@ export default function WewenangForm({
         <EditSectionWrapper
             title="Wewenang"
             description="Kelola wewenang yang dimiliki oleh jabatan ini"
+            actions={rows.length > 0 ? <SaveAllButton count={rows.length} savingAll={savingAll} disabled={saving !== null} onClick={saveAll} /> : undefined}
             icon={
                 <svg className="w-5 h-5 text-brand-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
@@ -309,7 +329,7 @@ export default function WewenangForm({
                                         <button
                                             type="button"
                                             onClick={() => saveRow(idx)}
-                                            disabled={isSaving}
+                                            disabled={isSaving || savingAll}
                                             className="inline-flex items-center gap-2 px-4 py-2 bg-brand-500 text-white rounded-lg hover:bg-brand-600 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                                         >
                                             {isSaving ? (
@@ -356,6 +376,7 @@ export default function WewenangForm({
             )}
 
             <FormActions>
+                <SaveAllButton count={rows.length} savingAll={savingAll} disabled={saving !== null} onClick={saveAll} />
                 <Link 
                     href={viewerPath?.startsWith("master/") ? "/anjab/master" : `/anjab/${viewerPath}`}
                     className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors"

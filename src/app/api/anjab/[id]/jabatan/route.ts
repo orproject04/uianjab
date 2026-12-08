@@ -3,6 +3,7 @@ import {NextRequest, NextResponse} from "next/server";
 import pool from "@/lib/db";
 import {z} from "zod";
 import {getUserFromReq, hasRole} from "@/lib/auth";
+import {resolvePetaJabatanBySlug} from "@/lib/versi";
 
 const UpdateSchema = z.object({
     kode_jabatan: z.string().min(1),
@@ -35,33 +36,8 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
         } else {
             // Not UUID - treat as slug path, resolve to jabatan_id
             const segments = id.split('/').filter(Boolean);
-            
-            if (segments.length > 0) {
-                const query = `
-                    WITH RECURSIVE path_lookup AS (
-                        SELECT id, jabatan_id, slug, parent_id, 1 as depth
-                        FROM peta_jabatan
-                        WHERE parent_id IS NULL AND slug = $1
-                        
-                        UNION ALL
-                        
-                        SELECT p.id, p.jabatan_id, p.slug, p.parent_id, path_lookup.depth + 1
-                        FROM peta_jabatan p
-                        INNER JOIN path_lookup ON p.parent_id = path_lookup.id
-                        WHERE p.slug = CASE path_lookup.depth + 1
-                            ${segments.map((_, i) => `WHEN ${i + 1} THEN $${i + 1}`).join('\n                            ')}
-                            ELSE NULL
-                        END
-                    )
-                    SELECT jabatan_id
-                    FROM path_lookup 
-                    WHERE depth = ${segments.length}
-                    LIMIT 1
-                `;
-
-                const result = await pool.query<{jabatan_id: string | null}>(query, segments);
-                jabatanId = result.rows[0]?.jabatan_id || null;
-            }
+            const resolved = await resolvePetaJabatanBySlug(segments);
+            jabatanId = resolved?.jabatan_id || null;
         }
 
         if (!jabatanId) {
@@ -105,33 +81,8 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
         } else {
             // Resolve slug path to jabatan_id
             const segments = id.split('/').filter(Boolean);
-            
-            if (segments.length > 0) {
-                const query = `
-                    WITH RECURSIVE path_lookup AS (
-                        SELECT id, jabatan_id, slug, parent_id, 1 as depth
-                        FROM peta_jabatan
-                        WHERE parent_id IS NULL AND slug = $1
-                        
-                        UNION ALL
-                        
-                        SELECT p.id, p.jabatan_id, p.slug, p.parent_id, path_lookup.depth + 1
-                        FROM peta_jabatan p
-                        INNER JOIN path_lookup ON p.parent_id = path_lookup.id
-                        WHERE p.slug = CASE path_lookup.depth + 1
-                            ${segments.map((_, i) => `WHEN ${i + 1} THEN $${i + 1}`).join('\n                            ')}
-                            ELSE NULL
-                        END
-                    )
-                    SELECT jabatan_id
-                    FROM path_lookup 
-                    WHERE depth = ${segments.length}
-                    LIMIT 1
-                `;
-
-                const result = await pool.query<{jabatan_id: string | null}>(query, segments);
-                jabatanId = result.rows[0]?.jabatan_id || null;
-            }
+            const resolved = await resolvePetaJabatanBySlug(segments);
+            jabatanId = resolved?.jabatan_id || null;
         }
 
         if (!jabatanId) {

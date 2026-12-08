@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import pool from "@/lib/db";
 import { z } from "zod";
 import { getUserFromReq, hasRole } from "@/lib/auth";
+import { syncTugasPokokAbkInTx } from "@/lib/tugas-pokok-abk";
 
 /* ======================= Helpers umum ======================= */
 const noCache = {
@@ -246,38 +247,16 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
         );
         const newId: number = Number(ins.rows[0].id);
 
-        // Insert ABK record into tugas_pokok_abk if a peta_jabatan exists for this jabatan
-        try {
-            const petaQ = await client.query(`SELECT id FROM peta_jabatan WHERE jabatan_id = $1::uuid LIMIT 1`, [id]);
-            const petaId = petaQ.rows[0]?.id ?? null;
-            if (petaId) {
-                const kebutuhan = (kebutuhan_pegawai != null)
-                    ? kebutuhan_pegawai
-                    : (waktu_efektif && waktu_efektif > 0 && jumlah_hasil != null && waktu_penyelesaian_jam != null)
-                        ? (Number(jumlah_hasil || 0) * Number(waktu_penyelesaian_jam || 0)) / Number(waktu_efektif)
-                        : null;
-
-                await client.query(
-                    `INSERT INTO tugas_pokok_abk
-                     (peta_jabatan_id, tugas_pokok_id, jumlah_hasil, waktu_penyelesaian_jam, waktu_efektif, kebutuhan_pegawai, created_at, updated_at)
-                     VALUES ($1::uuid, $2::int, $3, $4, $5, $6, NOW(), NOW())`,
-                    [petaId, newId, jumlah_hasil, waktu_penyelesaian_jam, waktu_efektif, kebutuhan]
-                );
-
-                // Recompute kebutuhan_pegawai on peta_jabatan from tugas_pokok_abk
-                await client.query(
-                    `UPDATE peta_jabatan so
-                     SET kebutuhan_pegawai = COALESCE((SELECT CEIL(COALESCE(SUM(tpa.kebutuhan_pegawai)::numeric,0))
-                                                       FROM tugas_pokok_abk tpa WHERE tpa.peta_jabatan_id = so.id),0),
-                         updated_at = NOW()
-                     WHERE so.id = $1::uuid`,
-                    [petaId]
-                );
-            }
-        } catch (e) {
-            // non-blocking: if ABK insert fails, continue but log
-            console.error('[tugas-pokok][POST] ABK insert failed', e);
-        }
+        // Insert ABK record into tugas_pokok_abk if peta_jabatan rows exist for this jabatan
+        await syncTugasPokokAbkInTx(client, {
+            jabatanId: id,
+            tugasPokokId: newId,
+            jumlah_hasil,
+            waktu_penyelesaian_jam,
+            waktu_efektif,
+            kebutuhan_pegawai,
+            logTag: "[tugas-pokok][POST]",
+        });
 
         // tahapan + detail (tidak berubah)
         for (let i = 0; i < nested.length; i++) {
@@ -311,7 +290,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
         const data = (await loadList(id)).find((x) => x.id === newId);
         return NextResponse.json({ ok: true, data });
     } catch (e: any) {
-        if (began) { try { await pool.query("ROLLBACK"); } catch {} }
+        if (began) { try { await client.query("ROLLBACK"); } catch {} }
         if (e?.code === "22P02") return NextResponse.json({ error: "Invalid, id harus UUID" }, { status: 400 });
         if (e?.code === "23503") return NextResponse.json({ error: "jabatan_id tidak ditemukan" }, { status: 400 });
         if (e?.code === "23505") return NextResponse.json({ error: "Duplikasi nomor_tahapan pada satu tugas" }, { status: 400 });
@@ -369,36 +348,16 @@ export async function PUT(req: NextRequest, ctx: { params: Promise<{ id: string 
                 );
             const newId = Number(ins.rows[0].id);
 
-            // Insert ABK record into tugas_pokok_abk if peta_jabatan exists for this jabatan
-            try {
-                const petaQ = await client.query(`SELECT id FROM peta_jabatan WHERE jabatan_id = $1::uuid LIMIT 1`, [id]);
-                const petaId = petaQ.rows[0]?.id ?? null;
-                if (petaId) {
-                    const jumlah_hasil_val = it.jumlah_hasil ?? null;
-                    const waktu_penyelesaian_jam_val = it.waktu_penyelesaian_jam ?? null;
-                    const waktu_efektif_val = it.waktu_efektif ?? null;
-                    const kebutuhan_val = it.kebutuhan_pegawai ?? ((waktu_efektif_val && waktu_efektif_val > 0 && jumlah_hasil_val != null && waktu_penyelesaian_jam_val != null)
-                        ? (Number(jumlah_hasil_val || 0) * Number(waktu_penyelesaian_jam_val || 0)) / Number(waktu_efektif_val)
-                        : null);
-
-                    await client.query(
-                        `INSERT INTO tugas_pokok_abk (peta_jabatan_id, tugas_pokok_id, jumlah_hasil, waktu_penyelesaian_jam, waktu_efektif, kebutuhan_pegawai, created_at, updated_at)
-                         VALUES ($1::uuid, $2::int, $3, $4, $5, $6, NOW(), NOW())`,
-                        [petaId, newId, jumlah_hasil_val, waktu_penyelesaian_jam_val, waktu_efektif_val, kebutuhan_val]
-                    );
-
-                    await client.query(
-                        `UPDATE peta_jabatan so
-                         SET kebutuhan_pegawai = COALESCE((SELECT CEIL(COALESCE(SUM(tpa.kebutuhan_pegawai)::numeric,0))
-                                                           FROM tugas_pokok_abk tpa WHERE tpa.peta_jabatan_id = so.id),0),
-                             updated_at = NOW()
-                         WHERE so.id = $1::uuid`,
-                        [petaId]
-                    );
-                }
-            } catch (e) {
-                console.error('[tugas-pokok][PUT] ABK insert failed', e);
-            }
+            // Insert ABK record into tugas_pokok_abk if peta_jabatan rows exist for this jabatan
+            await syncTugasPokokAbkInTx(client, {
+                jabatanId: id,
+                tugasPokokId: newId,
+                jumlah_hasil: it.jumlah_hasil ?? null,
+                waktu_penyelesaian_jam: it.waktu_penyelesaian_jam ?? null,
+                waktu_efektif: it.waktu_efektif ?? null,
+                kebutuhan_pegawai: it.kebutuhan_pegawai,
+                logTag: "[tugas-pokok][PUT]",
+            });
 
             const nested =
                 (it.detail_uraian_tugas && it.detail_uraian_tugas.length)

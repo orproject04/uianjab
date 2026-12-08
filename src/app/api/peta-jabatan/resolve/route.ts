@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import pool from "@/lib/db";
+import { resolvePetaJabatanBySlug } from "@/lib/versi";
 
 // GET - Resolve peta_jabatan_id from slug path
 export async function GET(req: NextRequest) {
     try {
         const { searchParams } = new URL(req.url);
         const slug = searchParams.get("slug");
+        const versiId = searchParams.get("versi_id");
 
         if (!slug) {
             return NextResponse.json({
@@ -23,34 +24,9 @@ export async function GET(req: NextRequest) {
             }, { status: 400 });
         }
 
-        // Build recursive query to traverse tree by slug path
-        const query = `
-            WITH RECURSIVE path_lookup AS (
-                -- Base: find root with first segment
-                SELECT id, jabatan_id, slug, parent_id, 1 as depth
-                FROM peta_jabatan
-                WHERE parent_id IS NULL AND slug = $1 AND deleted_at IS NULL
-                
-                UNION ALL
-                
-                -- Recursive: follow path by matching next segment
-                SELECT p.id, p.jabatan_id, p.slug, p.parent_id, path_lookup.depth + 1
-                FROM peta_jabatan p
-                INNER JOIN path_lookup ON p.parent_id = path_lookup.id
-                WHERE p.slug = CASE path_lookup.depth + 1
-                    ${segments.map((_, i) => `WHEN ${i + 1} THEN $${i + 1}`).join('\n                    ')}
-                    ELSE NULL
-                END AND p.deleted_at IS NULL
-            )
-            SELECT id, jabatan_id, slug
-            FROM path_lookup 
-            WHERE depth = ${segments.length}
-            LIMIT 1
-        `;
+        const resolved = await resolvePetaJabatanBySlug(segments, versiId);
 
-        const result = await pool.query(query, segments);
-
-        if (result.rows.length === 0) {
+        if (!resolved) {
             return NextResponse.json({
                 success: false,
                 error: "Peta jabatan not found for slug path"
@@ -60,15 +36,15 @@ export async function GET(req: NextRequest) {
         return NextResponse.json({
             success: true,
             data: {
-                peta_jabatan_id: result.rows[0].id,
-                jabatan_id: result.rows[0].jabatan_id,
-                slug: result.rows[0].slug
+                peta_jabatan_id: resolved.id,
+                jabatan_id: resolved.jabatan_id,
+                slug: resolved.slug
             }
         });
-    } catch (error: any) {
+    } catch (error: unknown) {
         return NextResponse.json({
             success: false,
-            error: error.message
+            error: error instanceof Error ? error.message : String(error)
         }, { status: 500 });
     }
 }

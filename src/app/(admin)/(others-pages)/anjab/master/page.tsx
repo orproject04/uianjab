@@ -357,6 +357,63 @@ export default function AnjabListPage() {
         }
     };
 
+    const handleDownloadWord = async (id: string, namaJabatan: string, e: React.MouseEvent) => {
+        e.stopPropagation();
+
+        try {
+            Swal.fire({
+                title: "Menyiapkan Word...",
+                text: "Mohon tunggu sebentar",
+                allowOutsideClick: false,
+                didOpen: () => {
+                    Swal.showLoading();
+                }
+            });
+
+            const res = await apiFetch(`/api/anjab/${encodeURIComponent(id)}/docx-template`, {
+                method: "GET",
+                cache: "no-store",
+            });
+
+            if (!res.ok) {
+                if (res.status === 401) {
+                    Swal.close();
+                    window.location.href = '/auth/signin';
+                    return;
+                }
+                const err = await res.json().catch(() => ({}));
+                await Swal.fire({
+                    icon: "error",
+                    title: "Gagal",
+                    text: err.error || "Gagal mengunduh file Word",
+                });
+                return;
+            }
+
+            const cd = res.headers.get("Content-Disposition");
+            const cdMatch = cd?.match(/filename\s*=\s*(?:"([^"]+)"|([^;]+))/i);
+            const safeFallback = `Anjab - ${(slugToTitle(namaJabatan) || "anjab").replace(/[^a-zA-Z0-9 -]/g, "")}.docx`;
+            const filename = (cdMatch?.[1] || cdMatch?.[2] || safeFallback).trim();
+
+            const blob = await res.blob();
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+            Swal.close();
+        } catch {
+            await Swal.fire({
+                icon: "error",
+                title: "Error",
+                text: "Terjadi kesalahan saat mengunduh file Word",
+            });
+        }
+    };
+
     if (loading) {
         return (
             <div className="pt-16 min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
@@ -661,10 +718,21 @@ export default function AnjabListPage() {
                                         onClick={(e) => handlePreviewPDF(jabatan.id, jabatan.nama_jabatan, e)}
                                         className="p-5 cursor-pointer flex-1 flex flex-col"
                                     >
-                                        <div className="flex-1 mb-3">
+                                        <div className="flex items-start justify-between gap-2 flex-1 mb-3">
                                             <h3 className="font-semibold text-sm text-gray-900 dark:text-white leading-snug line-clamp-4 min-h-[4.5rem]" title={slugToTitle(jabatan.nama_jabatan).toUpperCase()}>
                                                 {slugToTitle(jabatan.nama_jabatan).toUpperCase()}
                                             </h3>
+                                            <button
+                                                type="button"
+                                                onClick={(e) => { e.stopPropagation(); handleViewJabatan(jabatan.id); }}
+                                                className="shrink-0 p-1.5 rounded-lg text-gray-500 hover:text-brand-600 dark:text-gray-400 dark:hover:text-brand-400 bg-white/80 dark:bg-gray-800/80 border border-gray-200 dark:border-gray-700 hover:border-brand-400 dark:hover:border-brand-500 hover:bg-brand-50 dark:hover:bg-brand-900/30 transition-all"
+                                                title="Edit Anjab"
+                                                aria-label={`Edit Anjab ${slugToTitle(jabatan.nama_jabatan)}`}
+                                            >
+                                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                                                </svg>
+                                            </button>
                                         </div>
                                         <div className="mt-auto pt-3 border-t border-gray-100 dark:border-gray-700">
                                             <p className="text-xs text-gray-500 dark:text-gray-400 flex items-center gap-1.5">
@@ -677,27 +745,27 @@ export default function AnjabListPage() {
                                     </div>
 
                                     {/* Action buttons */}
-                                    <div className="border-t border-gray-200 dark:border-gray-700 p-3 flex gap-2 bg-gradient-to-b from-gray-50/80 to-gray-100/80 dark:from-gray-800/50 dark:to-gray-900/50 backdrop-blur-sm">
+                                    <div className="border-t border-gray-200 dark:border-gray-700 p-3 grid grid-cols-2 gap-2 bg-gradient-to-b from-gray-50/80 to-gray-100/80 dark:from-gray-800/50 dark:to-gray-900/50 backdrop-blur-sm">
                                         <button
                                             onClick={(e) => handlePreviewPDF(jabatan.id, jabatan.nama_jabatan, e)}
-                                            className="flex-1 inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-brand-600 dark:text-brand-400 bg-white/80 dark:bg-gray-800/80 border border-brand-200 dark:border-brand-700/50 rounded-lg hover:bg-brand-50 dark:hover:bg-brand-900/30 hover:border-brand-300 dark:hover:border-brand-600 transition-all backdrop-blur-sm"
+                                            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-brand-600 dark:text-brand-400 bg-white/80 dark:bg-gray-800/80 border border-brand-200 dark:border-brand-700/50 rounded-lg hover:bg-brand-50 dark:hover:bg-brand-900/30 hover:border-brand-300 dark:hover:border-brand-600 transition-all backdrop-blur-sm"
                                             title="Preview PDF"
                                         >
-                                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
                                             </svg>
                                             <span>PDF</span>
                                         </button>
                                         <button
-                                            onClick={(e) => { e.stopPropagation(); handleViewJabatan(jabatan.id); }}
-                                            className="flex-1 inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-white bg-gradient-to-r from-brand-600 to-brand-500 dark:from-brand-500 dark:to-brand-600 rounded-lg hover:from-brand-700 hover:to-brand-600 dark:hover:from-brand-600 dark:hover:to-brand-700 shadow-sm hover:shadow transition-all"
-                                            title="Edit Anjab"
+                                            onClick={(e) => handleDownloadWord(jabatan.id, jabatan.nama_jabatan, e)}
+                                            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-600 dark:text-blue-400 bg-white/80 dark:bg-gray-800/80 border border-blue-200 dark:border-blue-700/50 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-900/30 hover:border-blue-300 dark:hover:border-blue-600 transition-all backdrop-blur-sm"
+                                            title="Download Word (.docx)"
                                         >
-                                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                                            <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
                                             </svg>
-                                            <span>Edit</span>
+                                            <span>Word</span>
                                         </button>
                                     </div>
                                 </div>
@@ -813,8 +881,8 @@ export default function AnjabListPage() {
                                                 <td className="px-6 py-4 text-sm text-gray-500 dark:text-gray-400 whitespace-nowrap">
                                                     {formatDate(jabatan.created_at)}
                                                 </td>
-                                                <td className="px-6 py-4 text-center">
-                                                    <div className="flex items-center justify-center gap-2">
+                                                <td className="px-6 py-4 text-center whitespace-nowrap">
+                                                    <div className="flex items-center justify-center gap-2 whitespace-nowrap">
                                                         <button
                                                             onClick={(e) => handlePreviewPDF(jabatan.id, jabatan.nama_jabatan, e)}
                                                             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-green-600 dark:text-green-400 bg-green-50 dark:bg-green-900/20 rounded-lg hover:bg-green-100 dark:hover:bg-green-900/30 transition-colors"
@@ -825,6 +893,16 @@ export default function AnjabListPage() {
                                                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
                                                             </svg>
                                                             PDF
+                                                        </button>
+                                                        <button
+                                                            onClick={(e) => handleDownloadWord(jabatan.id, jabatan.nama_jabatan, e)}
+                                                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-900/20 rounded-lg hover:bg-indigo-100 dark:hover:bg-indigo-900/30 transition-colors"
+                                                            title="Download Word (.docx)"
+                                                        >
+                                                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                                                            </svg>
+                                                            Word
                                                         </button>
                                                         <button
                                                             onClick={() => handleViewJabatan(jabatan.id)}

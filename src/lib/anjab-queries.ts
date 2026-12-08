@@ -1,5 +1,6 @@
 // src/lib/anjab/getAnjab.ts
 import pool from "@/lib/db";
+import { resolvePetaJabatanBySlug } from "@/lib/versi";
 
 export type AnjabRow = {
     id: string; // j.id (UUID)
@@ -515,46 +516,16 @@ export async function getAnjabByIdOrSlug(idOrSlug: string): Promise<AnjabRow | n
     }
 
     // Not UUID - slug path = gunakan SELECT_ANJAB_WITH_ABK (dengan data ABK)
-    // Split by slash and build query to traverse peta_jabatan tree
+    // Split by slash and traverse peta_jabatan tree within the same versi_id
     const segments = idOrSlug.split('/').filter(Boolean);
-    
-    if (segments.length === 0) return null;
+    const resolved = await resolvePetaJabatanBySlug(segments);
 
-    // Build recursive query to find jabatan_id AND peta_jabatan_id by following slug path
-    const placeholders = segments.map((_, i) => `$${i + 1}`).join(', ');
-    const query = `
-        WITH RECURSIVE path_lookup AS (
-            -- Base: find root with first segment
-            SELECT id, jabatan_id, slug, parent_id, 1 as depth
-            FROM peta_jabatan
-            WHERE parent_id IS NULL AND slug = $1 AND deleted_at IS NULL
-            
-            UNION ALL
-            
-            -- Recursive: follow path by matching next segment
-            SELECT p.id, p.jabatan_id, p.slug, p.parent_id, path_lookup.depth + 1
-            FROM peta_jabatan p
-            INNER JOIN path_lookup ON p.parent_id = path_lookup.id AND p.deleted_at IS NULL
-            WHERE p.slug = CASE path_lookup.depth + 1
-                ${segments.map((_, i) => `WHEN ${i + 1} THEN $${i + 1}`).join('\n                ')}
-                ELSE NULL
-            END
-        )
-        SELECT id as peta_jabatan_id, jabatan_id 
-        FROM path_lookup 
-        WHERE depth = ${segments.length}
-        LIMIT 1
-    `;
-
-    const params = segments;
-    const result = await pool.query<{jabatan_id: string | null; peta_jabatan_id: string | null}>(query, params);
-    
-    if (!result.rows[0]?.jabatan_id || !result.rows[0]?.peta_jabatan_id) return null;
+    if (!resolved?.jabatan_id || !resolved?.id) return null;
 
     // Found jabatan_id and peta_jabatan_id, fetch with ABK data specific to this peta_jabatan
     const anjab = await pool.query<AnjabRow>(
         SELECT_ANJAB_WITH_ABK("j.id = $1::uuid AND so.id = $2::uuid"),
-        [result.rows[0].jabatan_id, result.rows[0].peta_jabatan_id]
+        [resolved.jabatan_id, resolved.id]
     );
     
     const row = anjab.rows[0] ?? null;

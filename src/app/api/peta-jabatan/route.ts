@@ -290,10 +290,10 @@ export async function POST(req: NextRequest) {
 
         const versi_id = await resolveVersiId(raw_versi_id);
 
-        // Jika parent_id ada, pastikan parent eksis
+        // Jika parent_id ada, pastikan parent aktif eksis
         if (parent_id) {
             const p = await pool.query<{slug: string}>(
-                `SELECT slug FROM peta_jabatan WHERE id = $1::uuid AND versi_id = $2 LIMIT 1`,
+                `SELECT slug FROM peta_jabatan WHERE id = $1::uuid AND versi_id = $2 AND deleted_at IS NULL LIMIT 1`,
                 [parent_id, versi_id]
             );
             if (p.rowCount === 0) {
@@ -308,13 +308,13 @@ export async function POST(req: NextRequest) {
         // Gunakan slug langsung tanpa parent prefix
         const finalSlug = slug.trim();
 
-        // Cek slug unik pada sibling (parent sama)
+        // Cek slug unik pada sibling aktif (parent sama & belum dihapus)
         const dup = await pool.query<{ exists: boolean }>(
             `
                 SELECT EXISTS(SELECT 1
                               FROM peta_jabatan
                               WHERE parent_id IS NOT DISTINCT FROM $1::uuid
-                    AND slug = $2 AND versi_id = $3) AS exists
+                    AND slug = $2 AND versi_id = $3 AND deleted_at IS NULL) AS exists
             `,
             [parent_id, finalSlug, versi_id]
         );
@@ -371,7 +371,7 @@ export async function POST(req: NextRequest) {
                     END AS lvl, COALESCE (
                               $5:: int, (SELECT COALESCE (MAX (order_index) + 1, 0)
                     FROM peta_jabatan
-                    WHERE parent_id IS NOT DISTINCT FROM (SELECT id FROM parent) AND versi_id = $9)
+                    WHERE parent_id IS NOT DISTINCT FROM (SELECT id FROM parent) AND versi_id = $9 AND deleted_at IS NULL)
                     ) AS ord
                     ), ins AS (
                 INSERT

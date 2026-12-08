@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import pool from "@/lib/db";
 import { z } from "zod";
 import { getUserFromReq, hasRole } from "@/lib/auth";
+import { recomputePetaKebutuhanForJabatan, syncTugasPokokAbkInTx } from "@/lib/tugas-pokok-abk";
 
 /* ======================= Helpers ======================= */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -161,53 +162,17 @@ export async function PATCH(
             }
         }
 
-            // After updating tugas_pokok, sync ABK into tugas_pokok_abk (upsert)
-            // NOTE: read ABK values from tugas_pokok_abk (not from tugas_pokok which may no longer have ABK columns)
-            try {
-                const petaQ = await client.query(`SELECT id FROM peta_jabatan WHERE jabatan_id = $1::uuid LIMIT 1`, [id]);
-                const petaId = petaQ.rows[0]?.id ?? null;
-                if (petaId) {
-                    // fetch existing ABK row (if any)
-                    const abkQ = await client.query(
-                        `SELECT jumlah_hasil, waktu_penyelesaian_jam, waktu_efektif, kebutuhan_pegawai
-                         FROM tugas_pokok_abk
-                         WHERE peta_jabatan_id = $1::uuid AND tugas_pokok_id = $2::int LIMIT 1`,
-                        [petaId, tugasId]
-                    );
-                    const abkRow = abkQ.rows[0] ?? {};
-
-                    // Prefer values provided in the PATCH payload; fall back to existing ABK row; else null
-                    const jumlah = p.data.jumlah_hasil !== undefined ? p.data.jumlah_hasil : (abkRow.jumlah_hasil ?? null);
-                    const waktu_pen = p.data.waktu_penyelesaian_jam !== undefined ? p.data.waktu_penyelesaian_jam : (abkRow.waktu_penyelesaian_jam ?? null);
-                    const waktu_eff = p.data.waktu_efektif !== undefined ? p.data.waktu_efektif : (abkRow.waktu_efektif ?? null);
-
-                    // Compute kebutuhan: explicit payload value takes precedence; else compute from numbers; else reuse existing kebutuhan if present
-                    const kebutuhan = p.data.kebutuhan_pegawai !== undefined
-                        ? p.data.kebutuhan_pegawai
-                        : ((waktu_eff && waktu_eff > 0 && jumlah != null && waktu_pen != null)
-                            ? (Number(jumlah || 0) * Number(waktu_pen || 0)) / Number(waktu_eff)
-                            : (abkRow.kebutuhan_pegawai ?? null));
-
-                    await client.query(
-                        `INSERT INTO tugas_pokok_abk (peta_jabatan_id, tugas_pokok_id, jumlah_hasil, waktu_penyelesaian_jam, waktu_efektif, kebutuhan_pegawai, created_at, updated_at)
-                         VALUES ($1::uuid, $2::int, $3, $4, $5, $6, NOW(), NOW())
-                         ON CONFLICT (peta_jabatan_id, tugas_pokok_id) DO UPDATE SET
-                           jumlah_hasil = EXCLUDED.jumlah_hasil,
-                           waktu_penyelesaian_jam = EXCLUDED.waktu_penyelesaian_jam,
-                           waktu_efektif = EXCLUDED.waktu_efektif,
-                           kebutuhan_pegawai = EXCLUDED.kebutuhan_pegawai,
-                           updated_at = NOW()`,
-                        [petaId, tugasId, jumlah, waktu_pen, waktu_eff, kebutuhan]
-                    );
-
-                    // recompute peta kebutuhan from tugas_pokok_abk
-                    await client.query(`UPDATE peta_jabatan so
-                                         SET kebutuhan_pegawai = COALESCE((SELECT CEIL(COALESCE(SUM(tpa.kebutuhan_pegawai)::numeric,0)) FROM tugas_pokok_abk tpa WHERE tpa.peta_jabatan_id = so.id),0), updated_at = NOW()
-                                         WHERE so.id = $1::uuid`, [petaId]);
-                }
-            } catch (e) {
-                console.error('[tugas-pokok][PATCH] ABK sync failed', e);
-            }
+            // After updating tugas_pokok, sync ABK into tugas_pokok_abk when ABK fields are provided
+            await syncTugasPokokAbkInTx(client, {
+                jabatanId: id,
+                tugasPokokId: tugasId,
+                jumlah_hasil: p.data.jumlah_hasil,
+                waktu_penyelesaian_jam: p.data.waktu_penyelesaian_jam,
+                waktu_efektif: p.data.waktu_efektif,
+                kebutuhan_pegawai: p.data.kebutuhan_pegawai,
+                onlyIfProvided: true,
+                logTag: "[tugas-pokok][PATCH]",
+            });
 
         // Replace-all tahapan jika dikirim (sama seperti punyamu)
         let nested = p.data.detail_uraian_tugas;
@@ -239,16 +204,8 @@ export async function PATCH(
 
                 // legacy: tugas_pokok no longer stores kebutuhan_pegawai; ABK values live in tugas_pokok_abk
 
-        // Recompute peta_jabatan.kebutuhan_pegawai based on tugas_pokok_abk aggregation
-        await client.query(
-            `UPDATE peta_jabatan so
-             SET kebutuhan_pegawai = COALESCE((SELECT CEIL(COALESCE(SUM(tpa.kebutuhan_pegawai)::numeric,0))
-                                               FROM tugas_pokok_abk tpa JOIN peta_jabatan so2 ON tpa.peta_jabatan_id = so2.id
-                                               WHERE so2.jabatan_id = $1::uuid),0),
-                 updated_at = NOW()
-             WHERE so.jabatan_id = $1::uuid`,
-            [id]
-        );
+        // Recompute peta_jabatan.kebutuhan_pegawai per version based on tugas_pokok_abk aggregation
+        await recomputePetaKebutuhanForJabatan(client, id);
 
         await client.query("COMMIT"); began = false;
 
@@ -340,11 +297,7 @@ export async function DELETE(
         // Delete any ABK rows referencing this tugas and recompute peta_jabatan kebutuhan
         try {
             await pool.query(`DELETE FROM tugas_pokok_abk WHERE tugas_pokok_id = $1::int`, [tugasId]);
-            await pool.query(`UPDATE peta_jabatan so
-                               SET kebutuhan_pegawai = COALESCE((SELECT CEIL(COALESCE(SUM(tpa.kebutuhan_pegawai)::numeric,0))
-                                                                 FROM tugas_pokok_abk tpa JOIN peta_jabatan so2 ON tpa.peta_jabatan_id = so2.id
-                                                                 WHERE so2.jabatan_id = $1::uuid),0), updated_at = NOW()
-                               WHERE so.jabatan_id = $1::uuid`, [id]);
+            await recomputePetaKebutuhanForJabatan(pool, id);
         } catch (e) {
             console.error('[tugas-pokok][DELETE] ABK cleanup failed', e);
         }
