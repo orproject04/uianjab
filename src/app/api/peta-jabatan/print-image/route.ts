@@ -20,7 +20,7 @@ export async function POST(req: Request) {
     });
 
     const page = await browser.newPage();
-    await page.setViewport({ width: 1600, height: 1000, deviceScaleFactor: 2 });
+    await page.setViewport({ width: 1600, height: 1000, deviceScaleFactor: 6 });
     await page.setContent(html, { waitUntil: "domcontentloaded" as any });
 
     // Resize the viewport to fit the full rendered content so the screenshot
@@ -41,7 +41,7 @@ export async function POST(req: Request) {
     await page.setViewport({
       width: Math.max(dimensions.width, 100),
       height: Math.max(dimensions.height, 100),
-      deviceScaleFactor: 2,
+      deviceScaleFactor: 6,
     });
 
     const imageBuffer = await page.screenshot({ type: "png", fullPage: true });

@@ -36,7 +36,7 @@ export async function POST(req: Request) {
     const usedNames = new Set<string>();
 
     for (const job of jobs) {
-      await page.setViewport({ width: 1600, height: 1000, deviceScaleFactor: 2 });
+      await page.setViewport({ width: 1600, height: 1000, deviceScaleFactor: 4 });
       await page.setContent(job.html, { waitUntil: "domcontentloaded" as any });
 
       // Same `.org-root` sizing fix as the single-unit print-image route:
@@ -53,7 +53,7 @@ export async function POST(req: Request) {
       await page.setViewport({
         width: Math.max(dimensions.width, 100),
         height: Math.max(dimensions.height, 100),
-        deviceScaleFactor: 2,
+        deviceScaleFactor: 6,
       });
 
       const imageBuffer = await page.screenshot({ type: "png", fullPage: true });

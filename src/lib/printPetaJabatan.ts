@@ -467,7 +467,7 @@ body {
 
 /* ─── Summary table ───────────────────────────────────────────── */
 .sum-tbl { border-collapse: collapse; font-size: 6.5pt; margin-bottom: 1px; }
-.sum-tbl th, .sum-tbl td { border: 1px solid #aaa; padding: 1px 5px; text-align: center; white-space: nowrap; }
+.sum-tbl th, .sum-tbl td { border: 1px solid #666; padding: 1px 5px; text-align: center; white-space: nowrap; }
 .sum-tbl th { background: #30a2cf; font-weight: bold; }
 .sum-tbl td.sl { text-align: left; }
 .sum-tbl th.sl { text-align: left; }
@@ -506,17 +506,17 @@ body {
 .card { width: 170px; border: 1px solid #333; overflow: hidden; background: #fff; break-inside: avoid; }
 .str-tbl { width: 100%; border-collapse: collapse; }
 .str-tbl th, .str-tbl td { border: 1px solid #333; padding: 1px 2px; font-size: 6pt; }
-.str-title { text-align: center; font-weight: bold; font-size: 6.5pt; line-height: 1.25; padding: 3px 4px; color: #fff; }
-.hdr-e1 { background: #14532d; }
-.hdr-e2 { background: #166534; }
-.hdr-e3 { background: #15803d; }
-.hdr-e4 { background: #16a34a; }
+.str-title { text-align: center; font-weight: bold; font-size: 6.5pt; line-height: 1.25; padding: 3px 4px; color: #fff; text-shadow: 0 0 0.4pt rgba(0,0,0,0.65); }
+.hdr-e1 { background: #1c6e32; }
+.hdr-e2 { background: #1c7c37; }
+.hdr-e3 { background: #1c8a3c; }
+.hdr-e4 { background: #1c9841; }
 .str-kelas-hdr { text-align: center; font-weight: bold; font-size: 5.5pt; background: #e8f5e9; width: 60%; }
 .str-num-hdr { font-weight: bold; font-size: 5.5pt; background: #e8f5e9; }
 .str-kelas-val { text-align: center; font-size: 6pt; }
 .str-num-val { text-align: center; font-size: 6pt; }
 .pos-tbl { width: 100%; border-collapse: collapse; font-size: 5pt; }
-.pos-tbl th, .pos-tbl td { border: 1px solid #ccc; padding: 1px 2px; }
+.pos-tbl th, .pos-tbl td { border: 1px solid #666; padding: 1px 2px; }
 .pos-tbl th { background: #eeeeee; font-weight: bold; font-size: 5pt; }
 .tc { text-align: center; }
 .tl { text-align: left; }
