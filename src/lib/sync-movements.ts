@@ -34,6 +34,8 @@ export interface MovementSummary {
 export interface MovementHints {
   unmatched?: Array<{
     nip?: string;
+    name?: string;
+    role?: string;
     jabatan?: string;
     unit?: string;
     reason?: string;
@@ -48,6 +50,8 @@ export interface MovementHints {
     nip?: string;
     reason?: string;
   }>;
+  /** NIPs already present in data_error before this sync, so newly arriving unmatched employees can be detected. */
+  previousUnmatchedNips?: Iterable<string> | null;
 }
 
 export interface PetaJabatanHolderRow {
@@ -164,6 +168,25 @@ export function restoreSnapshotMap(
 }
 
 /**
+ * Snapshot all NIPs currently recorded in data_error for a given sync type before overwriting it.
+ */
+export async function snapshotDataErrorNips(
+  db: { query: (sql: string, params?: unknown[]) => Promise<{ rows: Array<{ nip?: unknown }> }> },
+  tipeSync: "SK" | "ST"
+): Promise<Set<string>> {
+  const { rows } = await db.query(
+    "SELECT nip FROM data_error WHERE tipe_sync = $1",
+    [tipeSync]
+  );
+  const set = new Set<string>();
+  for (const row of rows) {
+    const nip = String(row?.nip || "").trim();
+    if (nip) set.add(nip);
+  }
+  return set;
+}
+
+/**
  * Compare pre-sync and post-sync snapshots to build employee movement records.
  */
 export function computeEmployeeMovements(
@@ -171,14 +194,28 @@ export function computeEmployeeMovements(
   afterMap: Map<string, PositionHolderSnapshot>,
   hints?: MovementHints
 ): EmployeeMovement[] {
-  const unmatchedByNip = new Map<string, { jabatan: string; unit: string; reason: string }>();
+  const unmatchedByNip = new Map<
+    string,
+    { name: string; role: string; jabatan: string; unit: string; reason: string }
+  >();
   const inactiveByNip = new Map<string, { jabatan: string; unit: string; reason: string }>();
   const errorByNip = new Map<string, { reason: string }>();
+  const prevUnmatchedSet = new Set<string>();
+  const hasPrevUnmatchedTracking =
+    hints?.previousUnmatchedNips !== undefined && hints?.previousUnmatchedNips !== null;
+  if (hints?.previousUnmatchedNips) {
+    for (const nip of hints.previousUnmatchedNips) {
+      const clean = String(nip || "").trim();
+      if (clean) prevUnmatchedSet.add(clean);
+    }
+  }
 
   for (const u of hints?.unmatched || []) {
     const nip = String(u?.nip || "").trim();
     if (nip && !unmatchedByNip.has(nip)) {
       unmatchedByNip.set(nip, {
+        name: String(u?.name || "").trim(),
+        role: String(u?.role || "PNS").trim(),
         jabatan: String(u?.jabatan || "").trim(),
         unit: String(u?.unit || "").trim(),
         reason: String(u?.reason || "").trim(),
@@ -309,6 +346,30 @@ export function computeEmployeeMovements(
       newUnit,
       reason,
     });
+  }
+
+  // 3. MASUK_BARU into Data Error (not in beforeMap, not matched in afterMap, not in previous data_error)
+  if (hasPrevUnmatchedTracking) {
+    for (const [nip, u] of unmatchedByNip.entries()) {
+      if (afterMap.has(nip) || beforeMap.has(nip) || matchedBeforeKeys.has(nip)) continue;
+      if (prevUnmatchedSet.has(nip)) continue;
+      if (u.role.toUpperCase() === "INACTIVE") continue;
+
+      const emptyNipKey = u.name ? emptyNipBeforeKeyByName.get(normalizeNameFallback(u.name)) : undefined;
+      if (emptyNipKey && !matchedBeforeKeys.has(emptyNipKey)) continue;
+
+      movements.push({
+        nip,
+        name: u.name || "-",
+        role: u.role || "PNS",
+        movementType: "MASUK_BARU",
+        oldJabatan: "-",
+        oldUnit: "-",
+        newJabatan: u.jabatan || "-",
+        newUnit: u.unit || "-",
+        reason: u.reason || "Masuk ke Data Error (jabatan/unit belum cocok di Peta Jabatan)",
+      });
+    }
   }
 
   const order: Record<MovementType, number> = {

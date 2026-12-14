@@ -7,6 +7,7 @@ import {
   EmployeeMovement,
   MovementSummary,
   computeEmployeeMovements,
+  snapshotDataErrorNips,
   snapshotPetaJabatanHolders,
   summarizeMovements,
 } from "./sync-movements";
@@ -413,6 +414,7 @@ export async function syncPegawaiToPetaJabatan(
     // Step 1: Snapshot existing ST holders before clearing, so we can track movements
     if (onProgress) onProgress(0, 100, 'Mengambil snapshot data pegawai lama...');
     const beforeSnapshot = await snapshotPetaJabatanHolders(pool, 'pejabat_st');
+    const previousUnmatchedNips = await snapshotDataErrorNips(pool, 'ST');
     if (onProgress) onProgress(2, 100, 'Menghapus data pegawai lama...');
     await clearAllNamaPejabat(syncedBy);
     if (onProgress) onProgress(5, 100, 'Data lama berhasil dihapus');
@@ -578,6 +580,8 @@ export async function syncPegawaiToPetaJabatan(
     result.movements = computeEmployeeMovements(beforeSnapshot, afterSnapshot, {
       unmatched: result.unmatchedRecords.map((r) => ({
         nip: r.nip,
+        name: r.name,
+        role: r.status || 'PNS',
         jabatan: r.jabatan_name,
         unit: r.unit_organisasi_name,
         reason: r.reason,
@@ -588,6 +592,7 @@ export async function syncPegawaiToPetaJabatan(
         unit: r.unit_organisasi_name,
         reason: r.reason,
       })),
+      previousUnmatchedNips,
     });
     result.movementSummary = summarizeMovements(result.movements);
 

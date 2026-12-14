@@ -2,6 +2,7 @@
 import pool from "./db";
 import { writeFile, mkdir, readdir, readFile } from "fs/promises";
 import { join } from "path";
+import http from "http";
 import https from "https";
 import { saveSyncHistory } from "./pegawai-sync";
 import {
@@ -10,30 +11,54 @@ import {
   PositionHolderSnapshot,
   computeEmployeeMovements,
   restoreSnapshotMap,
+  snapshotDataErrorNips,
   snapshotPetaJabatanHolders,
   summarizeMovements,
 } from "./sync-movements";
+
+const DEFAULT_BINTANG_LIMA_MASTER_URL =
+  "https://okk.dpd.go.id/apps-peta/api-peta/v1/master/pegawai?status=all&limit=5000";
 
 const allowInsecureExternalApiTls =
   process.env.NODE_ENV !== 'production' &&
   process.env.ALLOW_INSECURE_EXTERNAL_API_TLS === 'true';
 
-async function fetchJsonInsecureTls(
+function getSkSyncLogsDir(): string {
+  return process.env.SYNC_LOGS_DIR
+    ? join(process.env.SYNC_LOGS_DIR, "sk")
+    : join(process.cwd(), "storage", "sync-logs", "sk");
+}
+
+function parseApiJsonPayload(body: string): any {
+  // Handle the double JSON issue where the API concatenates {...}{...}
+  let parsedBody = body;
+  const jsonEnds = body.match(/}{/g);
+  if (jsonEnds && jsonEnds.length > 0) {
+    const firstEnd = body.indexOf('}{') + 1;
+    parsedBody = body.substring(0, firstEnd);
+  }
+  return JSON.parse(parsedBody);
+}
+
+async function fetchJsonOverIPv4Once(
   url: string,
   headers: Record<string, string>,
   timeout: number
 ): Promise<any> {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
-    const req = https.request(
+    const isHttps = u.protocol === 'https:';
+    const requester = isHttps ? https : http;
+    const req = requester.request(
       {
         protocol: u.protocol,
         hostname: u.hostname,
-        port: u.port || 443,
+        port: u.port || (isHttps ? 443 : 80),
         path: `${u.pathname}${u.search}`,
         method: 'GET',
         headers,
-        rejectUnauthorized: false,
+        family: 4,
+        ...(isHttps ? { rejectUnauthorized: !allowInsecureExternalApiTls } : {}),
         timeout,
       },
       (res) => {
@@ -47,19 +72,10 @@ async function fetchJsonInsecureTls(
           if (status < 200 || status >= 300) {
             return reject(new Error(`HTTP error! status: ${status} - ${body}`));
           }
-          // Handle the double JSON issue
-          // The API sometimes returns 2 identical JSON objects concatenated: {...}{...}
-          let parsedBody = body;
           try {
-            // Check if there are multiple JSON objects concatenated
-            const jsonEnds = body.match(/}{/g);
-            if (jsonEnds && jsonEnds.length > 0) {
-              const firstEnd = body.indexOf('}{') + 1;
-              parsedBody = body.substring(0, firstEnd);
-            }
-            resolve(JSON.parse(parsedBody));
+            resolve(parseApiJsonPayload(body));
           } catch (e: any) {
-            reject(new Error(`Failed to parse JSON: ${e.message}. Raw: ${parsedBody.substring(0, 100)}...`));
+            reject(new Error(`Failed to parse JSON: ${e.message}. Raw: ${body.substring(0, 100)}...`));
           }
         });
       }
@@ -73,6 +89,26 @@ async function fetchJsonInsecureTls(
     req.on('error', (e) => reject(e));
     req.end();
   });
+}
+
+async function fetchJsonOverIPv4(
+  url: string,
+  headers: Record<string, string>,
+  timeout: number,
+  retries: number = 0
+): Promise<any> {
+  let lastError: any;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      return await fetchJsonOverIPv4Once(url, headers, timeout);
+    } catch (err: any) {
+      lastError = err;
+      if (attempt < retries) {
+        await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+      }
+    }
+  }
+  throw lastError;
 }
 
 // concurrency limit for promises
@@ -139,6 +175,103 @@ function normalizeSearchStr(str: string): string {
     .trim();
 }
 
+export interface MappedSkProfile {
+  nip: string;
+  name: string;
+  jabatanNama: string;
+  unorNama: string;
+  statusPegawai: string;
+  api_error?: string;
+}
+
+/** Map a Bintang Lima SSOT master pegawai row into Pandawa's SK profile format. */
+export function mapMasterRowToSkProfile(row: any): {
+  profile: MappedSkProfile | null;
+  inactiveEntry?: { nip: string; name: string; kedudukan_pns_nama: string };
+} {
+  const nip = String(row?.nip ?? "").trim();
+  if (!nip) return { profile: null };
+
+  const name = String(row?.nama_gelar || row?.nama || "").trim();
+
+  if (row?.is_active === false) {
+    return {
+      profile: null,
+      inactiveEntry: {
+        nip,
+        name,
+        kedudukan_pns_nama: String(row?.kedudukan_pns_nama || "").trim(),
+      },
+    };
+  }
+
+  const inactiveReason = getInactiveProfileReason({
+    kedudukanPnsId: row?.kedudukan_pns_id,
+    kedudukanPnsNama: row?.kedudukan_pns_nama,
+  });
+  if (inactiveReason) {
+    return {
+      profile: {
+        nip,
+        name,
+        jabatanNama: "",
+        unorNama: "",
+        statusPegawai: "INACTIVE",
+        api_error: inactiveReason,
+      },
+    };
+  }
+
+  const jabatanNama = String(row?.jabatan_nama || "").trim();
+  const unorNama = String(row?.unor_nama || "").trim();
+  const statusPegawai = String(row?.status_pegawai || "PNS").trim() || "PNS";
+
+  if (!jabatanNama && !unorNama) {
+    return {
+      profile: {
+        nip,
+        name,
+        jabatanNama: "",
+        unorNama: "",
+        statusPegawai,
+        api_error: "Data profil kosong (jabatan_nama dan unor_nama kosong)",
+      },
+    };
+  }
+
+  return {
+    profile: {
+      nip,
+      name,
+      jabatanNama,
+      unorNama,
+      statusPegawai,
+    },
+  };
+}
+
+function groupProfilesByKey(profiles: MappedSkProfile[]): Map<string, any[]> {
+  const grouped = new Map<string, any[]>();
+  for (const p of profiles) {
+    const jNameNorm = normalizeSearchStr(p.jabatanNama);
+    const uNameNorm = normalizeSearchStr(p.unorNama);
+    const key = `${jNameNorm}||${uNameNorm}`;
+
+    if (!grouped.has(key)) {
+      grouped.set(key, []);
+    }
+    grouped.get(key)!.push({
+      name: p.name,
+      nip: p.nip,
+      role: p.statusPegawai,
+      api_error: p.api_error,
+      jabatanNama: p.jabatanNama,
+      unorNama: p.unorNama,
+    });
+  }
+  return grouped;
+}
+
 export interface SyncResult {
   totalFetched: number;
   totalMatched: number;
@@ -161,11 +294,14 @@ export type ProgressCallback = (msg: string, pct: number) => void;
 function finalizeSkMovements(
   result: SyncResult,
   beforeSnapshot: Map<string, PositionHolderSnapshot>,
-  afterSnapshot: Map<string, PositionHolderSnapshot>
+  afterSnapshot: Map<string, PositionHolderSnapshot>,
+  previousUnmatchedNips?: Set<string>
 ): PositionHolderSnapshot[] {
   const movements = computeEmployeeMovements(beforeSnapshot, afterSnapshot, {
     unmatched: result.unmatchedRecords.map((r: any) => ({
       nip: r.nip,
+      name: r.name,
+      role: r.statusPegawai || r.role || "PNS",
       jabatan: r.jabatanNama,
       unit: r.unorNama,
       reason: r.reason,
@@ -176,6 +312,7 @@ function finalizeSkMovements(
         nip: e.nip,
         reason: e.reason,
       })),
+    previousUnmatchedNips,
   });
   result.movements = movements;
   result.movementSummary = summarizeMovements(movements);
@@ -268,9 +405,9 @@ export async function runSkSync(
   saveLogs: boolean = true,
   syncedBy?: string
 ): Promise<SyncResult> {
-  const externalApiToken = process.env.EXTERNAL_SK_API_TOKEN;
-  if (!externalApiToken) {
-    throw new Error('EXTERNAL_SK_API_TOKEN is not configured in .env.local');
+  const bintangLimaToken = process.env.BINTANG_LIMA_TOKEN;
+  if (!bintangLimaToken) {
+    throw new Error('BINTANG_LIMA_TOKEN belum dikonfigurasi di environment (.env.local / .env.docker)');
   }
 
   const result: SyncResult = {
@@ -285,192 +422,62 @@ export async function runSkSync(
   };
 
   const API_TIMEOUT = parseInt(process.env.EXTERNAL_API_TIMEOUT || "30000");
-  const BATCH_CONCURRENCY = 3;
-  const logsPath = join(process.cwd(), "storage", "sync-logs", "sk");
+  const logsPath = getSkSyncLogsDir();
   const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
 
   const updateProgress = (msg: string, p: number) => {
     if (progress) progress(msg, p);
   };
 
-  updateProgress("Mengambil daftar talenta (Surat Keputusan)...", 5);
+  updateProgress("Mengambil master data pegawai dari Bintang Lima...", 5);
 
-  const fetchOpts: RequestInit = {
-    method: "GET",
-    headers: {
-      "app-token": externalApiToken,
-      "Content-Type": "application/json",
-    },
-    signal: AbortSignal.timeout(API_TIMEOUT)
+  const requestHeaders: Record<string, string> = {
+    "x-api-token": bintangLimaToken,
+    "Content-Type": "application/json",
   };
 
   try {
-    let talentaData;
-    const listUrl = process.env.EXTERNAL_SK_API_URL_LIST || "https://okk.dpd.go.id/dpd-portal/openapi/talenta/list";
+    const masterUrl = process.env.BINTANG_LIMA_MASTER_PEGAWAI_URL || DEFAULT_BINTANG_LIMA_MASTER_URL;
+    const firstPage = await fetchJsonOverIPv4(masterUrl, requestHeaders, API_TIMEOUT, 1);
 
-    if (allowInsecureExternalApiTls) {
-      talentaData = await fetchJsonInsecureTls(listUrl, fetchOpts.headers as Record<string, string>, API_TIMEOUT);
-    } else {
-      const response = await fetch(listUrl, fetchOpts);
-      if (!response.ok) {
-        throw new Error(`Talenta list HTTP error: ${response.status}`);
-      }
-      const rawText = await response.text();
-      // Handle double JSON response `{...}{...}`
-      let parsedText = rawText;
-      const jsonEnds = rawText.match(/}{/g);
-      if (jsonEnds && jsonEnds.length > 0) {
-        const firstEnd = rawText.indexOf('}{') + 1;
-        parsedText = rawText.substring(0, firstEnd);
-      }
-      talentaData = JSON.parse(parsedText);
+    if (!firstPage || firstPage.success === false || !Array.isArray(firstPage.data)) {
+      throw new Error('Format response dari API Master Pegawai Bintang Lima tidak sesuai');
     }
 
-    if (!talentaData?.data?.list) {
-      throw new Error('Format response dari API Talenta tidak sesuai');
-    }
+    const allRows: any[] = [...firstPage.data];
+    const reportedTotal = typeof firstPage.total === "number" ? firstPage.total : allRows.length;
 
-    const allTalenta = talentaData.data.list as any[];
-    result.totalFetched = allTalenta.length;
-
-    // Filter active and limit to 20 for testing
-    // const activeTalenta = allTalenta.filter(t => (t.st_active || "").trim() === "1").slice(0, 20);
-    const activeTalenta = allTalenta.filter(t => (t.st_active || "").trim() === "1");
-
-    result.totalInactive = allTalenta.length - activeTalenta.length;
-
-    updateProgress(`Berhasil mengambil ${allTalenta.length} profil. Memulai pengambilan profil (${activeTalenta.length} aktif)...`, 10);
-
-    if (activeTalenta.length > 0) {
-      console.log("\n[SYNC SK] === PREVIEW TALENTA PERTAMA ===");
-      console.log(JSON.stringify(activeTalenta[0], null, 2));
-      console.log("=========================================\n");
-    }
-
-    // Fetch Profil
-    let completedCount = 0;
-    const profiles = await pMap(activeTalenta, async (t, index) => {
-      try {
-        const apiProfilUrlBase = process.env.EXTERNAL_SK_API_URL_PROFIL || 'https://okk.dpd.go.id/dpd-portal/openapi/profil';
-        // Ensure the base URL doesn't end with a slash if we're adding one, or construct safely
-        const pUrl = `${apiProfilUrlBase.replace(/\/$/, '')}/${t.NIP}`;
-
-        let pData;
-        if (allowInsecureExternalApiTls) {
-          pData = await fetchJsonInsecureTls(pUrl, fetchOpts.headers as Record<string, string>, 30000);
-        } else {
-          const res = await fetch(pUrl, { ...fetchOpts, signal: AbortSignal.timeout(30000) });
-          pData = await res.json();
-        }
-
-        if (pData) {
-          if (pData.code === 200 && (pData.data?.code === 1 || pData.data?.code === '1')) {
-            console.log(`[SYNC SK] Profil: ${t.NIP} - ${t.nama_gelar || ''} -> BERHASIL`);
-          } else {
-            console.log(`[SYNC SK] Profil: ${t.NIP} - ${t.nama_gelar || ''} -> GAGAL/TIDAK DITEMUKAN (${JSON.stringify(pData.data || pData.message)})`);
-          }
-        }
-
-        // report progress for every single profile so user sees it moving
-        completedCount++;
-        const pct = 10 + Math.floor((completedCount / activeTalenta.length) * 40);
-        updateProgress(`Mengambil profil (${completedCount}/${activeTalenta.length}): ${t.nama_gelar || t.NIP}`, pct);
-
-        if (pData?.code === 200 && pData?.data) {
-          // If the profile API returned "Data tidak ditemukan" code (code 0)
-          // Keep it in unmatchedRecords because the user legitimately doesn't have a profile
-          if (pData.data.code === 0) {
-            return {
-              nip: t.NIP,
-              name: t.nama_gelar || t.nama || "",
-              jabatanNama: "", // Will cause it to fall into unmatchedRecords (unless it's Sekjen)
-              unorNama: "",
-              statusPegawai: "-",
-              api_error: "Data profil kosong (Data tidak ditemukan)",
-              _raw: { listData: t, profileData: pData.data }
-            };
-          }
-
-          // If the profile API returned an actual error (e.g. 101504 Send timeout)
-          // Push to result.errors and return null so it doesn't pollute unmatchedRecords
-          if (String(pData.data.code).startsWith('1015') || pData.data.code > 1) {
-            let reasonStr = '';
-            if (pData.data.description === 'Send timeout') {
-              reasonStr = 'Gagal menghubungi server Talenta (Send timeout)';
-            } else if (pData.data.description) {
-              reasonStr = `Error dari API Talenta: ${pData.data.description}`;
-            } else {
-              reasonStr = `Error Code ${pData.data.code}`;
-            }
-            result.errors.push({
-              nip: t.NIP,
-              name: t.nama_gelar || t.nama || "",
-              reason: reasonStr
-            });
-            return null;
-          }
-
-          const profileObj = pData.data.data || pData.data;
-
-          const inactiveReason = getInactiveProfileReason(profileObj);
-          if (inactiveReason) {
-            return {
-              nip: t.NIP,
-              name: t.nama_gelar || profileObj.nama_gelar || profileObj.nama || "",
-              jabatanNama: "", // Kosongkan agar gagal mapping dan masuk ke data_error
-              unorNama: "",
-              statusPegawai: "INACTIVE",
-              api_error: inactiveReason,
-              _raw: { listData: t, profileData: pData.data }
-            };
-          }
-
-          return {
-            nip: t.NIP,
-            name: t.nama_gelar || profileObj.nama_gelar || profileObj.nama || "",
-            jabatanNama: profileObj.jabatanNama || "",
-            unorNama: profileObj.unorNama || "",
-            statusPegawai: profileObj.statusPegawai || "PNS",
-            _raw: { listData: t, profileData: pData.data }
-          };
-        } else {
-          // Track the failure so it isn't silently dropped from the total count
-          pushProfileFetchError(result, t, pData);
-          return null;
-        }
-      } catch (err: any) {
-        result.errors.push({
-          nip: t.NIP,
-          name: t.nama_gelar || t.nama || "",
-          reason: `Gagal fetch dari API eksternal (${err.message})`
-        });
-        return null;
+    // Fetch subsequent pages only if the API capped page 1 below reported total
+    if (firstPage.data.length > 0 && allRows.length < reportedTotal) {
+      let page = (typeof firstPage.page === "number" ? firstPage.page : 1) + 1;
+      while (allRows.length < reportedTotal) {
+        const nextUrl = new URL(masterUrl);
+        nextUrl.searchParams.set("page", String(page));
+        const nextPage = await fetchJsonOverIPv4(nextUrl.toString(), requestHeaders, API_TIMEOUT, 1);
+        const batch = Array.isArray(nextPage?.data) ? nextPage.data : [];
+        if (batch.length === 0) break;
+        allRows.push(...batch);
+        page++;
       }
-    }, BATCH_CONCURRENCY);
+    }
 
-    const validProfiles = profiles.filter(Boolean) as any[];
+    result.totalFetched = allRows.length;
+    updateProgress(`Berhasil menarik ${allRows.length} data pegawai. Memproses pemetaan SK...`, 40);
+
+    const validProfiles: MappedSkProfile[] = [];
+    for (const row of allRows) {
+      const mapped = mapMasterRowToSkProfile(row);
+      if (mapped.inactiveEntry) {
+        result.totalInactive += 1;
+        result.inactiveRecords.push(mapped.inactiveEntry);
+      } else if (mapped.profile) {
+        validProfiles.push(mapped.profile);
+      }
+    }
 
     updateProgress("Mempersiapkan data pemetaan ke peta jabatan...", 50);
 
-    // Grouping by jabatanNama and unorNama
-    const grouped = new Map<string, any[]>();
-    for (const p of validProfiles) {
-      const jNameNorm = normalizeSearchStr(p.jabatanNama);
-      const uNameNorm = normalizeSearchStr(p.unorNama);
-      const key = `${jNameNorm}||${uNameNorm}`;
-
-      if (!grouped.has(key)) {
-        grouped.set(key, []);
-      }
-      grouped.get(key)!.push({
-        name: p.name,
-        nip: p.nip,
-        role: p.statusPegawai,
-        api_error: p.api_error,
-        jabatanNama: p.jabatanNama,
-        unorNama: p.unorNama,
-      });
-    }
+    const grouped = groupProfilesByKey(validProfiles);
 
     updateProgress("Melakukan update ke database...", 70);
 
@@ -479,8 +486,9 @@ export async function runSkSync(
     try {
       await client.query("BEGIN");
 
-      // Snapshot existing SK holders before clearing so we can track movements (awal -> tujuan)
+      // Snapshot existing SK holders & data_error before clearing so we can track movements (awal -> tujuan)
       const beforeSnapshot = await snapshotPetaJabatanHolders(client, "pejabat_sk");
+      const previousUnmatchedNips = await snapshotDataErrorNips(client, "SK");
 
       // Clear existing SK pejabat
       await client.query("UPDATE peta_jabatan SET pejabat_sk = '[]'::jsonb WHERE deleted_at IS NULL");
@@ -548,12 +556,12 @@ export async function runSkSync(
             const pejabat = sekjen.pejabat;
             // Check if pejabat is empty or null
             if (!pejabat || (Array.isArray(pejabat) && pejabat.length === 0)) {
-              // Try to find the NIP from allTalenta if NIP 70070207 is not hardcoded, but user explicitly wants this NIP
-              const sekjenData = allTalenta.find(t => t.NIP === '70070207') || { NIP: '70070207', nama_gelar: 'H. Mohammad Iqbal, S.I.K, M.H.' };
+              // Fallback Sekjen jika tidak cocok lewat mapping unit kerja
+              const sekjenRow = allRows.find(t => String(t.nip || '').trim() === '70070207');
               const defaultSekjen = [
                 {
-                  "nip": sekjenData.NIP,
-                  "name": sekjenData.nama_gelar || "H. Mohammad Iqbal, S.I.K, M.H.",
+                  "nip": String(sekjenRow?.nip || '70070207').trim(),
+                  "name": String(sekjenRow?.nama_gelar || sekjenRow?.nama || 'H. Mohammad Iqbal, S.I.K, M.H.').trim(),
                   "role": "PNS"
                 }
               ];
@@ -566,7 +574,7 @@ export async function runSkSync(
               );
 
               // Remove Sekjen from unmatchedRecords since we've mapped him manually
-              result.unmatchedRecords = result.unmatchedRecords.filter(r => r.nip !== sekjenData.NIP);
+              result.unmatchedRecords = result.unmatchedRecords.filter(r => r.nip !== defaultSekjen[0].nip);
               result.totalMatched += 1;
             }
           }
@@ -577,7 +585,7 @@ export async function runSkSync(
 
       const afterSnapshot = await snapshotPetaJabatanHolders(client, "pejabat_sk");
       await client.query("COMMIT");
-      preSyncSnapshot = finalizeSkMovements(result, beforeSnapshot, afterSnapshot);
+      preSyncSnapshot = finalizeSkMovements(result, beforeSnapshot, afterSnapshot, previousUnmatchedNips);
       updateProgress("Update database selesai", 90);
     } catch (e: any) {
       await client.query("ROLLBACK");
@@ -636,7 +644,7 @@ export async function retrySkErrors(
 
   const API_TIMEOUT = parseInt(process.env.EXTERNAL_API_TIMEOUT || "30000");
   const BATCH_CONCURRENCY = 3;
-  const logsPath = join(process.cwd(), "storage", "sync-logs", "sk");
+  const logsPath = getSkSyncLogsDir();
   const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
 
   const updateProgress = (msg: string, p: number) => {
@@ -716,13 +724,7 @@ export async function retrySkErrors(
         const apiProfilUrlBase = process.env.EXTERNAL_SK_API_URL_PROFIL || 'https://okk.dpd.go.id/dpd-portal/openapi/profil';
         const pUrl = `${apiProfilUrlBase.replace(/\/$/, '')}/${t.NIP}`;
 
-        let pData;
-        if (allowInsecureExternalApiTls) {
-          pData = await fetchJsonInsecureTls(pUrl, fetchOpts.headers as Record<string, string>, API_TIMEOUT);
-        } else {
-          const res = await fetch(pUrl, { ...fetchOpts, signal: AbortSignal.timeout(API_TIMEOUT) });
-          pData = await res.json();
-        }
+        const pData = await fetchJsonOverIPv4(pUrl, fetchOpts.headers as Record<string, string>, API_TIMEOUT, 0);
 
         if (pData) {
           if (pData.code === 200 && (pData.data?.code === 1 || pData.data?.code === '1')) {
@@ -741,7 +743,7 @@ export async function retrySkErrors(
           if (pData.data.code === 0) {
             return {
               nip: t.NIP,
-              name: t.nama_gelar || t.nama || "",
+              name: t.nama_gelar || "",
               jabatanNama: "",
               unorNama: "",
               statusPegawai: "PNS",
@@ -761,7 +763,7 @@ export async function retrySkErrors(
             }
             result.errors.push({
               nip: t.NIP,
-              name: t.nama_gelar || t.nama || "",
+              name: t.nama_gelar || "",
               reason: reasonStr
             });
             return null;
@@ -797,34 +799,17 @@ export async function retrySkErrors(
       } catch (err: any) {
         result.errors.push({
           nip: t.NIP,
-          name: t.nama_gelar || t.nama || "",
+          name: t.nama_gelar || "",
           reason: `Gagal fetch dari API eksternal (${err.message})`
         });
         return null;
       }
     }, BATCH_CONCURRENCY);
 
-    const validProfiles = profiles.filter(Boolean) as any[];
+    const validProfiles = profiles.filter(Boolean) as MappedSkProfile[];
     updateProgress("Mempersiapkan data hasil retry...", 60);
 
-    const grouped = new Map<string, any[]>();
-    for (const p of validProfiles) {
-      const jNameNorm = normalizeSearchStr(p.jabatanNama);
-      const uNameNorm = normalizeSearchStr(p.unorNama);
-      const key = `${jNameNorm}||${uNameNorm}`;
-
-      if (!grouped.has(key)) {
-        grouped.set(key, []);
-      }
-      grouped.get(key)!.push({
-        name: p.name,
-        nip: p.nip,
-        role: p.statusPegawai,
-        api_error: p.api_error,
-        jabatanNama: p.jabatanNama,
-        unorNama: p.unorNama,
-      });
-    }
+    const grouped = groupProfilesByKey(validProfiles);
 
     updateProgress("Menyisipkan data retry ke database...", 70);
 
@@ -836,6 +821,7 @@ export async function retrySkErrors(
       const beforeSnapshot = prevPreSyncSnapshot
         ? restoreSnapshotMap(prevPreSyncSnapshot)
         : await snapshotPetaJabatanHolders(client, "pejabat_sk");
+      const previousUnmatchedNips = await snapshotDataErrorNips(client, "SK");
 
       const resPeta = await client.query(
         "SELECT id, nama_jabatan, unit_kerja, pejabat_sk FROM peta_jabatan WHERE deleted_at IS NULL"
@@ -902,7 +888,7 @@ export async function retrySkErrors(
             let sekjenData = result.unmatchedRecords.find(r => r.nip === '70070207');
             if (sekjenData) {
               const existingSekjenArray = Array.isArray(sekjen.pejabat_sk) ? sekjen.pejabat_sk : [];
-              if (!existingSekjenArray.some(p => p.nip === '70070207')) {
+              if (!existingSekjenArray.some((p: any) => p.nip === '70070207')) {
                 const defaultSekjen = { nip: '70070207', name: 'H. Mohammad Iqbal, S.I.K, M.H.', role: 'PNS' };
                 const newSekjenArray = [...existingSekjenArray, defaultSekjen];
 
@@ -923,7 +909,7 @@ export async function retrySkErrors(
 
       const afterSnapshot = await snapshotPetaJabatanHolders(client, "pejabat_sk");
       await client.query("COMMIT");
-      preSyncSnapshot = finalizeSkMovements(result, beforeSnapshot, afterSnapshot);
+      preSyncSnapshot = finalizeSkMovements(result, beforeSnapshot, afterSnapshot, previousUnmatchedNips);
     } catch (dbError: any) {
       await client.query("ROLLBACK");
       throw new Error(`Database error during retry: ${dbError.message}`);
@@ -986,12 +972,8 @@ export async function syncSingleNipSk(nip: string, preview: boolean = false) {
 
   let pData;
   try {
-    if (allowInsecureExternalApiTls) {
-      pData = await fetchJsonInsecureTls(pUrl, fetchOpts.headers as Record<string, string>, API_TIMEOUT);
-    } else {
-      const res = await fetch(pUrl, fetchOpts);
-      pData = await res.json();
-    }
+    // 1 NIP manual hits OKK directly for real-time freshness (no fallback to Bintang Lima on timeout)
+    pData = await fetchJsonOverIPv4(pUrl, fetchOpts.headers as Record<string, string>, API_TIMEOUT, 0);
   } catch (err: any) {
     throw new Error(`Gagal menghubungi server Talenta: ${err.message}`);
   }

@@ -1100,7 +1100,12 @@ export default function SyncPegawaiPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-200 bg-white dark:divide-gray-700 dark:bg-gray-800">
-                      {visibleMovements.map((m, idx) => (
+                      {visibleMovements.map((m, idx) => {
+                        const isMasukDataError =
+                          m.movementType === 'MASUK_BARU' &&
+                          Boolean(m.reason) &&
+                          m.reason !== 'Baru masuk ke Peta Jabatan';
+                        return (
                         <tr key={`${m.movementType}-${m.nip}-${idx}`} className="hover:bg-gray-50/70 dark:hover:bg-gray-700/30">
                           <td className="px-3 py-2.5 align-top text-xs text-gray-500 dark:text-gray-400">
                             {idx + 1}
@@ -1121,9 +1126,16 @@ export default function SyncPegawaiPage() {
                               </span>
                             )}
                             {m.movementType === 'MASUK_BARU' && (
-                              <span className="inline-flex rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200">
-                                Masuk Baru
-                              </span>
+                              <div className="flex flex-col items-start gap-1">
+                                <span className="inline-flex rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200">
+                                  Masuk Baru
+                                </span>
+                                {isMasukDataError && (
+                                  <span className="inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-200">
+                                    Data Error
+                                  </span>
+                                )}
+                              </div>
                             )}
                             {m.movementType === 'KELUAR' && (
                               <span className="inline-flex rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-semibold text-rose-800 dark:bg-rose-900/40 dark:text-rose-200">
@@ -1141,12 +1153,13 @@ export default function SyncPegawaiPage() {
                           <td className="px-3 py-2.5 align-top">
                             <p className="font-medium text-gray-900 dark:text-white">{m.newJabatan || '-'}</p>
                             <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">{m.newUnit || '-'}</p>
-                            {m.movementType === 'KELUAR' && m.reason && (
+                            {(m.movementType === 'KELUAR' || isMasukDataError) && m.reason && (
                               <p className="mt-1 text-xs text-rose-600 dark:text-rose-400">{m.reason}</p>
                             )}
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

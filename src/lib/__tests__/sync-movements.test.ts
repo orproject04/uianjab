@@ -4,6 +4,7 @@ import {
   buildMovementsXlsxBuffer,
   computeEmployeeMovements,
   restoreSnapshotMap,
+  snapshotDataErrorNips,
   snapshotPetaJabatanHolders,
   summarizeMovements,
 } from "@/lib/sync-movements";
@@ -258,6 +259,101 @@ describe("sync-movements", () => {
       name: "Pegawai Keluar",
       movementType: "KELUAR",
       oldJabatan: "Arsiparis",
+    });
+  });
+
+  it("emits MASUK_BARU for new unmatched employees entering data_error while ignoring old data_error and inactive entries", async () => {
+    const prevErrSet = await snapshotDataErrorNips(
+      {
+        query: async () => ({
+          rows: [{ nip: "OLD_ERR_1" }, { nip: " " }],
+        }),
+      },
+      "SK"
+    );
+    expect(Array.from(prevErrSet)).toEqual(["OLD_ERR_1"]);
+
+    const before = restoreSnapshotMap([
+      {
+        nip: "KEEP_1",
+        name: "Tetap",
+        role: "PNS",
+        jabatan: "Analis",
+        unit: "Biro A",
+      },
+      {
+        nip: "KELUAR_TO_ERR",
+        name: "Zikri",
+        role: "PNS",
+        jabatan: "Penelaah",
+        unit: "Kantor Kalbar",
+      },
+    ]);
+
+    const after = restoreSnapshotMap([
+      {
+        nip: "KEEP_1",
+        name: "Tetap",
+        role: "PNS",
+        jabatan: "Analis",
+        unit: "Biro A",
+      },
+    ]);
+
+    const movements = computeEmployeeMovements(before, after, {
+      previousUnmatchedNips: prevErrSet,
+      unmatched: [
+        {
+          nip: "OLD_ERR_1",
+          name: "Lama Masih Error",
+          role: "PNS",
+          jabatan: "Jabatan X",
+          unit: "Unit X",
+          reason: "Tidak ditemukan di peta_jabatan",
+        },
+        {
+          nip: "KELUAR_TO_ERR",
+          name: "Zikri",
+          role: "PNS",
+          jabatan: "Analis Kebijakan Ahli Pertama",
+          unit: "SEKRETARIAT DAERAH",
+          reason: "Tidak ditemukan di peta_jabatan (jabatanNama dan unorNama tidak cocok)",
+        },
+        {
+          nip: "196107031988121001",
+          name: "Drs. H. Chairul Latanro",
+          role: "PNS",
+          jabatan: "Arsiparis Ahli Utama",
+          unit: "Biro Sekretariat Pimpinan",
+          reason: "Tidak ditemukan di peta_jabatan (jabatanNama dan unorNama tidak cocok)",
+        },
+        {
+          nip: "NEW_INACT",
+          name: "Baru Tapi Inaktif",
+          role: "INACTIVE",
+          jabatan: "",
+          unit: "",
+          reason: "Status Pegawai: Pensiun (Inaktif)",
+        },
+      ],
+    });
+
+    expect(movements).toHaveLength(2);
+    expect(movements[0]).toMatchObject({
+      nip: "196107031988121001",
+      name: "Drs. H. Chairul Latanro",
+      movementType: "MASUK_BARU",
+      oldJabatan: "-",
+      oldUnit: "-",
+      newJabatan: "Arsiparis Ahli Utama",
+      newUnit: "Biro Sekretariat Pimpinan",
+      reason: "Tidak ditemukan di peta_jabatan (jabatanNama dan unorNama tidak cocok)",
+    });
+    expect(movements[1]).toMatchObject({
+      nip: "KELUAR_TO_ERR",
+      movementType: "KELUAR",
+      oldJabatan: "Penelaah",
+      newJabatan: "Analis Kebijakan Ahli Pertama",
     });
   });
 });
