@@ -4,6 +4,7 @@ const DEFAULT_ALLOWED_PATH_PREFIXES = [
   '/peta-jabatan',
   '/feedback',
   '/peraturan-terkait',
+  '/informasi-faktor-jabatan',
   '/rekom-jf',
   '/sync-pegawai',
   '/anjab',

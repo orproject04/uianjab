@@ -37,12 +37,14 @@ export async function DELETE(
     const deleteFile = async (filePath: string | null) => {
       if (!filePath) return;
       try {
-        const physicalPath = path.join(
-          process.cwd(),
-          "storage",
-          filePath.replace(/^\/api\/storage\//, "").replace(/^\/storage\//, "")
-        );
-        if (existsSync(physicalPath)) {
+        const relativePath = filePath
+          .replace(/^\/api\/files\//, "")
+          .replace(/^\/api\/storage\//, "")
+          .replace(/^\/storage\//, "")
+          .replace(/^\/+/, "");
+        const storageRoot = path.resolve(process.cwd(), "storage");
+        const physicalPath = path.resolve(storageRoot, relativePath);
+        if (physicalPath.startsWith(storageRoot + path.sep) && existsSync(physicalPath)) {
           await unlink(physicalPath);
         }
       } catch (err) {

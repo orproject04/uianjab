@@ -631,7 +631,10 @@ const AppSidebar: React.FC = () => {
             icon: <DocsIcon />,
             subItems: [
                 { id: "rekom-jf", name: "Surat Rekomendasi JF", slug: "rekom-jf", path: "/rekom-jf" },
-                ...(isAdmin ? [{ id: "peraturan-terkait", name: "Peraturan Terkait", slug: "peraturan-terkait", path: "/peraturan-terkait" }] : [])
+                ...(isAdmin ? [
+                    { id: "peraturan-terkait", name: "Peraturan Terkait", slug: "peraturan-terkait", path: "/peraturan-terkait" },
+                    { id: "informasi-faktor-jabatan", name: "Informasi Faktor Jabatan", slug: "informasi-faktor-jabatan", path: "/informasi-faktor-jabatan" }
+                ] : [])
             ]
         }] : []),
         { name: "Usulan Perbaikan Anjab dan ABK", icon: <MailIcon />, path: "/feedback", subItems: [] }
