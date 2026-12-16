@@ -24,6 +24,8 @@ export default function RekomJFPage() {
   const [activeTab, setActiveTab] = useState<TabType>("kemenpan");
   const [data, setData] = useState<RekomJF[]>([]);
   const [loading, setLoading] = useState(true);
+  const [tabLoading, setTabLoading] = useState(false);
+  const tabTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [uploadLoading, setUploadLoading] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState<string | null>(null);
   const [showModal, setShowModal] = useState(false);
@@ -220,6 +222,23 @@ export default function RekomJFPage() {
     return matchesTab && matchesSearch;
   });
 
+  const handleTabChange = (nextTab: TabType) => {
+    if (nextTab === activeTab) return;
+    if (tabTimerRef.current) clearTimeout(tabTimerRef.current);
+    setTabLoading(true);
+    setActiveTab(nextTab);
+    tabTimerRef.current = setTimeout(() => {
+      setTabLoading(false);
+      tabTimerRef.current = null;
+    }, 250);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (tabTimerRef.current) clearTimeout(tabTimerRef.current);
+    };
+  }, []);
+
   // Pagination
   const totalPages = Math.ceil(filteredData.length / itemsPerPage);
   const startIndex = (currentPage - 1) * itemsPerPage;
@@ -341,7 +360,7 @@ export default function RekomJFPage() {
       <div className="border-b border-gray-200 dark:border-gray-700">
         <nav className="-mb-px flex space-x-2 sm:space-x-8">
           <button
-            onClick={() => setActiveTab("kemenpan")}
+            onClick={() => handleTabChange("kemenpan")}
             className={`${
               activeTab === "kemenpan"
                 ? "border-brand-500 text-brand-600 dark:text-brand-400"
@@ -352,7 +371,7 @@ export default function RekomJFPage() {
             <span className="sm:hidden">KEMENPAN</span>
           </button>
           <button
-            onClick={() => setActiveTab("instansi_pembina")}
+            onClick={() => handleTabChange("instansi_pembina")}
             className={`${
               activeTab === "instansi_pembina"
                 ? "border-brand-500 text-brand-600 dark:text-brand-400"
@@ -366,7 +385,7 @@ export default function RekomJFPage() {
       </div>
 
       {/* Content */}
-      {loading ? (
+      {loading || tabLoading ? (
         <div className="flex items-center justify-center py-12">
           <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-brand-600"></div>
         </div>

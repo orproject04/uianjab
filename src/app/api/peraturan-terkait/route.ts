@@ -34,12 +34,15 @@ export async function GET(req: NextRequest) {
     ).trim();
     const includeAll = req.nextUrl.searchParams.get("all") === "true";
 
+    const isFaktorJabatanFilter =
+      jenisFilter.toLowerCase() === FAKTOR_JABATAN_JENIS.toLowerCase();
+
     const result = jenisFilter
       ? await pool.query(
           `SELECT id, nama, jenis_peraturan, file_path, created_at, updated_at 
            FROM peraturan_terkait 
            WHERE LOWER(jenis_peraturan) = LOWER($1)
-           ORDER BY created_at DESC`,
+           ORDER BY ${isFaktorJabatanFilter ? "LOWER(nama) ASC, created_at DESC" : "created_at DESC"}`,
           [jenisFilter]
         )
       : includeAll

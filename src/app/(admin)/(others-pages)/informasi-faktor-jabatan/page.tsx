@@ -16,6 +16,29 @@ type FaktorJabatanDoc = {
 };
 
 const FAKTOR_JABATAN_JENIS = "Informasi Faktor Jabatan";
+const MAX_UPLOAD_FILES = 50;
+const UPLOAD_CONCURRENCY = 4;
+
+type QueuedWordItem = {
+  id: string;
+  file: File;
+  nama: string;
+};
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 function isValidWordFile(file: File): boolean {
   const lower = file.name.toLowerCase();
@@ -70,13 +93,9 @@ export default function InformasiFaktorJabatanPage() {
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage] = useState(12);
-  const [formData, setFormData] = useState({
-    nama: "",
-    file: null as File | null,
-  });
+  const [uploadQueue, setUploadQueue] = useState<QueuedWordItem[]>([]);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const lastAutoNamaRef = useRef("");
   const [dragActive, setDragActive] = useState(false);
 
   useEffect(() => {
@@ -118,94 +137,199 @@ export default function InformasiFaktorJabatanPage() {
   }, [isAdmin, loadData]);
 
   const handleAdd = () => {
-    lastAutoNamaRef.current = "";
-    setFormData({ nama: "", file: null });
+    setUploadQueue([]);
     setShowModal(true);
   };
 
-  const handlePickedFile = (file: File | null) => {
-    if (!file) {
-      setFormData((prev) => ({ ...prev, file: null }));
-      return;
-    }
-    if (!isValidWordFile(file)) {
-      Swal.fire(
-        "Format Tidak Sesuai",
-        "Hanya file Word (.doc / .docx) yang diperbolehkan.",
-        "warning"
-      );
-      return;
-    }
-    const autoNama = getFileBaseName(file.name);
-    setFormData((prev) => {
-      const shouldAutoFill = !prev.nama.trim() || prev.nama === lastAutoNamaRef.current;
-      if (shouldAutoFill) {
-        lastAutoNamaRef.current = autoNama;
+  const handlePickedFiles = (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+
+    const incoming = Array.from(fileList);
+    const validFiles: File[] = [];
+    const invalidNames: string[] = [];
+
+    for (const f of incoming) {
+      if (isValidWordFile(f)) {
+        validFiles.push(f);
+      } else {
+        invalidNames.push(f.name);
       }
-      return {
-        ...prev,
-        file,
-        nama: shouldAutoFill ? autoNama : prev.nama,
-      };
+    }
+
+    let truncatedCount = 0;
+    setUploadQueue((prev) => {
+      const existingSignatures = new Set(prev.map((it) => `${it.file.name}::${it.file.size}`));
+      const next = [...prev];
+      for (let i = 0; i < validFiles.length; i++) {
+        const f = validFiles[i];
+        const sig = `${f.name}::${f.size}`;
+        if (existingSignatures.has(sig)) continue;
+        if (next.length >= MAX_UPLOAD_FILES) {
+          truncatedCount += 1;
+          continue;
+        }
+        existingSignatures.add(sig);
+        next.push({
+          id: `${sig}-${Date.now()}-${i}`,
+          file: f,
+          nama: getFileBaseName(f.name) || f.name,
+        });
+      }
+      return next;
     });
+
+    if (invalidNames.length > 0 || truncatedCount > 0) {
+      const notes: string[] = [];
+      if (invalidNames.length > 0) {
+        notes.push(`${invalidNames.length} file bukan .doc/.docx dilewati.`);
+      }
+      if (truncatedCount > 0) {
+        notes.push(`Maksimal ${MAX_UPLOAD_FILES} file per upload (${truncatedCount} file berlebih tidak ditambahkan).`);
+      }
+      Swal.fire("Perhatian", notes.join(" "), "warning");
+    }
+  };
+
+  const handleQueueNameChange = (id: string, nama: string) => {
+    setUploadQueue((prev) => prev.map((it) => (it.id === id ? { ...it, nama } : it)));
+  };
+
+  const handleRemoveQueuedFile = (id: string) => {
+    setUploadQueue((prev) => prev.filter((it) => it.id !== id));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    const resolvedNama =
-      formData.nama.trim() || (formData.file ? getFileBaseName(formData.file.name) : "");
-
-    if (!resolvedNama) {
-      Swal.fire("Error", "Nama harus diisi", "error");
+    if (uploadQueue.length === 0) {
+      Swal.fire("Error", "Pilih minimal 1 file Word (.doc / .docx)", "error");
       return;
     }
 
-    if (!formData.file) {
-      Swal.fire("Error", "File Word (.doc / .docx) wajib diunggah", "error");
+    if (uploadQueue.length > MAX_UPLOAD_FILES) {
+      Swal.fire("Error", `Maksimal ${MAX_UPLOAD_FILES} file dalam satu kali upload`, "error");
       return;
     }
 
-    if (!isValidWordFile(formData.file)) {
-      Swal.fire(
-        "Format Tidak Sesuai",
-        "Hanya file Word (.doc / .docx) yang diperbolehkan.",
-        "warning"
-      );
+    const itemsToUpload = uploadQueue.map((item) => ({
+      ...item,
+      resolvedNama: item.nama.trim() || getFileBaseName(item.file.name),
+    }));
+
+    const emptyItem = itemsToUpload.find((it) => !it.resolvedNama);
+    if (emptyItem) {
+      Swal.fire("Error", `Nama untuk file "${emptyItem.file.name}" tidak boleh kosong`, "error");
       return;
     }
-
-    const form = new FormData();
-    form.append("nama", resolvedNama);
-    form.append("jenis_peraturan", FAKTOR_JABATAN_JENIS);
-    form.append("peraturan", formData.file);
 
     setUploadLoading(true);
     setShowModal(false);
 
+    const total = itemsToUpload.length;
     Swal.fire({
       title: "Mengunggah dokumen...",
-      html: "Mohon tunggu, file sedang diunggah",
+      html: `
+        <div class="text-left">
+          <div class="w-full bg-gray-200 rounded-full h-3 mb-2">
+            <div id="ifj-progress-bar" class="bg-blue-600 h-3 rounded-full transition-all duration-200" style="width: 0%"></div>
+          </div>
+          <div class="flex justify-between text-xs text-gray-500">
+            <span id="ifj-progress-text">Mengunggah 0 dari ${total} file...</span>
+            <span id="ifj-progress-percent">0%</span>
+          </div>
+        </div>
+      `,
       allowOutsideClick: false,
+      allowEscapeKey: false,
+      showConfirmButton: false,
       didOpen: () => {
         Swal.showLoading();
       },
     });
 
-    try {
-      const res = await fetch("/api/peraturan-terkait", { method: "POST", body: form });
-      const json = await res.json();
+    let completed = 0;
+    let succeeded = 0;
+    const failed: Array<{ nama: string; reason: string }> = [];
+    let cursor = 0;
 
-      if (!res.ok) {
-        Swal.fire("Error", json.error || "Failed to save", "error");
-        return;
+    const updateProgressUi = () => {
+      const pct = Math.round((completed / total) * 100);
+      const bar = document.getElementById("ifj-progress-bar");
+      const text = document.getElementById("ifj-progress-text");
+      const percent = document.getElementById("ifj-progress-percent");
+      if (bar) bar.style.width = `${pct}%`;
+      if (text) text.textContent = `Mengunggah ${completed} dari ${total} file...`;
+      if (percent) percent.textContent = `${pct}%`;
+    };
+
+    const workerCount = Math.min(UPLOAD_CONCURRENCY, total);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (cursor < total) {
+        const index = cursor++;
+        const current = itemsToUpload[index];
+        const form = new FormData();
+        form.append("nama", current.resolvedNama);
+        form.append("jenis_peraturan", FAKTOR_JABATAN_JENIS);
+        form.append("peraturan", current.file);
+
+        try {
+          const res = await fetch("/api/peraturan-terkait", { method: "POST", body: form });
+          const json = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            failed.push({
+              nama: current.resolvedNama,
+              reason: json.error || `HTTP ${res.status}`,
+            });
+          } else {
+            succeeded += 1;
+          }
+        } catch (err: any) {
+          failed.push({
+            nama: current.resolvedNama,
+            reason: err?.message || "Gagal mengunggah",
+          });
+        } finally {
+          completed += 1;
+          updateProgressUi();
+        }
       }
+    });
 
-      Swal.fire("Success", json.message || "Saved successfully", "success");
-      loadData();
-    } catch (error: any) {
-      console.error("Error saving:", error);
-      Swal.fire("Error", error.message || "Failed to save", "error");
+    try {
+      await Promise.all(workers);
+      await loadData();
+
+      if (failed.length === 0) {
+        Swal.fire(
+          "Berhasil",
+          `${succeeded} dokumen Informasi Faktor Jabatan berhasil diunggah.`,
+          "success"
+        );
+      } else {
+        const failedListHtml = failed
+          .slice(0, 15)
+          .map(
+            (f) =>
+              `<li class="text-xs text-red-600"><b>${escapeHtml(f.nama)}</b>: ${escapeHtml(f.reason)}</li>`
+          )
+          .join("");
+        const moreNote =
+          failed.length > 15
+            ? `<p class="text-xs text-gray-500 mt-1">...dan ${failed.length - 15} lainnya</p>`
+            : "";
+
+        Swal.fire({
+          icon: succeeded > 0 ? "warning" : "error",
+          title: succeeded > 0 ? "Upload Selesai Sebagian" : "Upload Gagal",
+          html: `
+            <div class="text-left text-sm">
+              <p class="mb-2">Berhasil: <b>${succeeded}</b> | Gagal/Duplikat: <b>${failed.length}</b></p>
+              <ul class="list-disc list-inside max-h-40 overflow-y-auto space-y-1">${failedListHtml}</ul>
+              ${moreNote}
+            </div>
+          `,
+        });
+      }
     } finally {
       setUploadLoading(false);
     }
@@ -254,11 +378,15 @@ export default function InformasiFaktorJabatanPage() {
     }
   };
 
-  const filteredData = data.filter((item) => {
-    const matchesPath = item.file_path;
-    const matchesSearch = item.nama.toLowerCase().includes(searchQuery.toLowerCase());
-    return matchesPath && matchesSearch;
-  });
+  const filteredData = data
+    .filter((item) => {
+      const matchesPath = item.file_path;
+      const matchesSearch = item.nama.toLowerCase().includes(searchQuery.toLowerCase());
+      return matchesPath && matchesSearch;
+    })
+    .sort((a, b) =>
+      a.nama.localeCompare(b.nama, "id", { numeric: true, sensitivity: "base" })
+    );
 
   const totalPages = Math.ceil(filteredData.length / itemsPerPage);
   const startIndex = (currentPage - 1) * itemsPerPage;
@@ -636,33 +764,25 @@ export default function InformasiFaktorJabatanPage() {
               <form onSubmit={handleSubmit} className="space-y-4">
                 <div>
                   <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                    Nama Informasi Faktor Jabatan <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={formData.nama}
-                    onChange={(e) => setFormData({ ...formData, nama: e.target.value })}
-                    placeholder="Otomatis dari nama file, atau ketik manual"
-                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-brand-500 focus:border-transparent dark:bg-gray-700 dark:text-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
                     Jenis Dokumen
                   </label>
                   <input
                     type="text"
                     value={FAKTOR_JABATAN_JENIS}
                     disabled
-                    className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 cursor-not-allowed"
+                    className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 cursor-not-allowed text-sm"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                    Dokumen Informasi Faktor Jabatan (Word) <span className="text-red-500">*</span>
-                  </label>
+                  <div className="flex items-center justify-between mb-2">
+                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                      Dokumen Informasi Faktor Jabatan (Word) <span className="text-red-500">*</span>
+                    </label>
+                    <span className="text-xs text-gray-500 dark:text-gray-400">
+                      {uploadQueue.length}/{MAX_UPLOAD_FILES} file
+                    </span>
+                  </div>
                   <div
                     onDragOver={(e) => {
                       e.preventDefault();
@@ -675,37 +795,118 @@ export default function InformasiFaktorJabatanPage() {
                     onDrop={(e) => {
                       e.preventDefault();
                       setDragActive(false);
-                      handlePickedFile(e.dataTransfer.files?.[0] || null);
+                      handlePickedFiles(e.dataTransfer.files);
                     }}
                     onClick={() => fileInputRef.current?.click()}
                     className={`flex flex-col items-center justify-center p-4 border-2 border-dashed rounded-xl cursor-pointer transition-all ${
                       dragActive
-                        ? "border-brand-500 bg-brand-50 dark:bg-brand-900/20 scale-105"
+                        ? "border-brand-500 bg-brand-50 dark:bg-brand-900/20 scale-[1.02]"
                         : "border-gray-300 dark:border-gray-600 hover:border-brand-400 dark:hover:border-brand-500"
                     }`}
                   >
-                    <div className="mb-3">
-                      <FileText className="w-10 h-10 text-blue-600" />
+                    <div className="mb-2">
+                      <FileText className="w-9 h-9 text-blue-600" />
                     </div>
-                    <p className="text-gray-700 dark:text-gray-200 font-medium text-center">
+                    <p className="text-gray-700 dark:text-gray-200 font-medium text-sm text-center">
                       {dragActive
                         ? "Lepaskan file di sini"
-                        : formData.file
-                        ? formData.file.name
-                        : "Klik atau seret file Word (.doc / .docx) ke sini"}
+                        : uploadQueue.length > 0
+                        ? "Klik atau seret file Word lain untuk menambah antrean"
+                        : `Klik atau seret file Word (.doc / .docx) ke sini (maks ${MAX_UPLOAD_FILES} file)`}
                     </p>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-2 text-center">
-                      Hanya file Word (.doc / .docx) yang diperbolehkan
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-1.5 text-center">
+                      Nama otomatis diambil dari nama file dan bisa diedit sebelum upload
                     </p>
                     <input
                       ref={fileInputRef}
                       type="file"
+                      multiple
                       accept=".doc,.docx,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                      onChange={(e) => handlePickedFile(e.target.files?.[0] || null)}
+                      onChange={(e) => {
+                        handlePickedFiles(e.target.files);
+                        e.target.value = "";
+                      }}
                       className="hidden"
                     />
                   </div>
                 </div>
+
+                {uploadQueue.length === 1 && (
+                  <div>
+                    <div className="flex items-center justify-between mb-2">
+                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                        Nama Informasi Faktor Jabatan <span className="text-red-500">*</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setUploadQueue([])}
+                        className="text-xs text-red-600 hover:underline"
+                      >
+                        Hapus file
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      value={uploadQueue[0].nama}
+                      onChange={(e) => handleQueueNameChange(uploadQueue[0].id, e.target.value)}
+                      placeholder="Nama dokumen"
+                      className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-brand-500 focus:border-transparent dark:bg-gray-700 dark:text-white"
+                    />
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                      File: {uploadQueue[0].file.name} ({formatFileSize(uploadQueue[0].file.size)})
+                    </p>
+                  </div>
+                )}
+
+                {uploadQueue.length > 1 && (
+                  <div>
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                        Daftar Nama Dokumen ({uploadQueue.length})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setUploadQueue([])}
+                        className="text-xs text-red-600 hover:underline"
+                      >
+                        Kosongkan semua
+                      </button>
+                    </div>
+                    <div className="max-h-56 overflow-y-auto space-y-2 pr-1">
+                      {uploadQueue.map((item, idx) => (
+                        <div
+                          key={item.id}
+                          className="flex items-center gap-2 p-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-900/40"
+                        >
+                          <span className="text-xs text-gray-400 w-5 text-right flex-shrink-0">
+                            {idx + 1}.
+                          </span>
+                          <div className="flex-1 min-w-0">
+                            <input
+                              type="text"
+                              value={item.nama}
+                              onChange={(e) => handleQueueNameChange(item.id, e.target.value)}
+                              className="w-full px-2.5 py-1 text-xs border border-gray-300 dark:border-gray-600 rounded focus:ring-1 focus:ring-brand-500 dark:bg-gray-700 dark:text-white"
+                            />
+                            <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate mt-0.5">
+                              {item.file.name} ({formatFileSize(item.file.size)})
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveQueuedFile(item.id)}
+                            className="p-1 text-gray-400 hover:text-red-600 flex-shrink-0"
+                            title="Hapus dari antrean"
+                          >
+                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                            </svg>
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex gap-3 pt-1">
                   <button
@@ -718,7 +919,7 @@ export default function InformasiFaktorJabatanPage() {
                   </button>
                   <button
                     type="submit"
-                    disabled={uploadLoading}
+                    disabled={uploadLoading || uploadQueue.length === 0}
                     className="flex-1 px-4 py-2 bg-blue-light-500 text-white rounded-lg hover:bg-blue-light-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2"
                   >
                     {uploadLoading ? (
@@ -727,7 +928,9 @@ export default function InformasiFaktorJabatanPage() {
                         <span>Mengunggah...</span>
                       </>
                     ) : (
-                      <span>Upload</span>
+                      <span>
+                        {uploadQueue.length > 1 ? `Upload (${uploadQueue.length} file)` : "Upload"}
+                      </span>
                     )}
                   </button>
                 </div>
