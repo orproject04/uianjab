@@ -93,6 +93,7 @@ const SELECT_ANJAB = (whereClause: string) => `
            GREATEST(j.updated_at, COALESCE(so.updated_at, j.updated_at)) AS updated_at,
 
            -- NEW
+           so.unit_kerja                                AS unit_kerja,
            so.jenis_jabatan                             AS jenis_jabatan,
            so.kebutuhan_pegawai                         AS kebutuhan_pegawai,
 
@@ -299,6 +300,7 @@ const SELECT_ANJAB_WITH_ABK = (whereClause: string) => `
            GREATEST(j.updated_at, COALESCE(so.updated_at, j.updated_at)) AS updated_at,
 
            -- NEW
+           so.unit_kerja                                AS unit_kerja,
            so.jenis_jabatan                             AS jenis_jabatan,
            so.kebutuhan_pegawai                         AS kebutuhan_pegawai,
 

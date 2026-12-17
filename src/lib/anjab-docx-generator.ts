@@ -440,6 +440,64 @@ export function buildAnjabDocxData(data: any): any {
     return renderData;
 }
 
+function addKeepNextToParagraph(pXml: string): string {
+    if (/<w:keepNext\b/.test(pXml)) return pXml;
+    if (/<w:pPr>/.test(pXml)) {
+        return pXml.replace(/<w:pPr>/, "<w:pPr><w:keepNext/>");
+    }
+    return pXml.replace(/<w:p(\b[^>]*)>/, "<w:p$1><w:pPr><w:keepNext/></w:pPr>");
+}
+
+function addCantSplitToRow(trXml: string): string {
+    if (/<w:cantSplit\b/.test(trXml)) return trXml;
+    if (/<w:trPr>/.test(trXml)) {
+        return trXml.replace(/<w:trPr>/, "<w:trPr><w:cantSplit/>");
+    }
+    return trXml.replace(/<w:tr(\b[^>]*)>/, "<w:tr$1><w:trPr><w:cantSplit/></w:trPr>");
+}
+
+/**
+ * Keep the last rendered tugas_pokok row attached to the JUMLAH and JUMLAH PEGAWAI rows below it
+ * so the summary footer rows are never orphaned at the top of a new page.
+ */
+function applyLastTugasPokokKeepNext(renderedZip: PizZip): void {
+    const docFile = renderedZip.file("word/document.xml");
+    if (!docFile) return;
+
+    const updatedXml = docFile.asText().replace(/<w:tbl\b[\s\S]*?<\/w:tbl>/g, (tbl) => {
+        const tblText = tbl.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+        if (!tblText.includes("URAIAN TUGAS") || !tblText.includes("JUMLAH PEGAWAI")) {
+            return tbl;
+        }
+
+        const matches = [...tbl.matchAll(/<w:tr\b[\s\S]*?<\/w:tr>/g)];
+        const jumlahIdx = matches.findIndex((m) => {
+            const t = m[0].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+            return /^JUMLAH\b/.test(t) && !/^JUMLAH PEGAWAI\b/.test(t);
+        });
+        if (jumlahIdx < 2) return tbl;
+
+        const lastTaskIdx = jumlahIdx - 1;
+        const lastTaskText = matches[lastTaskIdx][0].replace(/<[^>]+>/g, " ");
+        if (lastTaskText.includes("URAIAN TUGAS")) return tbl;
+
+        let out = tbl;
+        const targetIndices = [jumlahIdx + 1, jumlahIdx, lastTaskIdx].filter((idx) => idx < matches.length);
+        for (const idx of targetIndices) {
+            const match = matches[idx];
+            if (match.index === undefined) continue;
+            let rowXml = addCantSplitToRow(match[0]);
+            if (idx === lastTaskIdx || idx === jumlahIdx) {
+                rowXml = rowXml.replace(/<w:p\b[\s\S]*?<\/w:p>/g, (p) => addKeepNextToParagraph(p));
+            }
+            out = out.slice(0, match.index) + rowXml + out.slice(match.index + match[0].length);
+        }
+        return out;
+    });
+
+    renderedZip.file("word/document.xml", updatedXml);
+}
+
 export function generateAnjabDocx(data: any): Buffer {
     const renderData = buildAnjabDocxData(data);
     const content = fs.readFileSync(path.resolve(process.cwd(), "public", "templates", "anjab.docx"), "binary");
@@ -450,8 +508,10 @@ export function generateAnjabDocx(data: any): Buffer {
     });
     
     doc.render(renderData);
+    const renderedZip = doc.getZip();
+    applyLastTugasPokokKeepNext(renderedZip);
 
-    return doc.getZip().generate({
+    return renderedZip.generate({
         type: "nodebuffer",
         compression: "DEFLATE",
     });

@@ -14,7 +14,7 @@ import withReactContent from "sweetalert2-react-content";
 const MySwal = withReactContent(Swal);
 
 type Status = "idle" | "loading" | "ok" | "notfound" | "error";
-type TabType = "info" | "pdf";
+type TabType = "info" | "pdf" | "infofak";
 
 // Parse filename dari header Content-Disposition
 function parseContentDispositionFilename(cd: string | null): string | null {
@@ -43,6 +43,7 @@ export default function InformasiJabatanPage() {
 
     // ---- ambil role user (untuk hide tombol non-admin)
     const [isAdmin, setIsAdmin] = useState(false);
+    const [authLoaded, setAuthLoaded] = useState(false);
     useEffect(() => {
         let alive = true;
         (async () => {
@@ -57,6 +58,8 @@ export default function InformasiJabatanPage() {
                 }
             } catch {
                 if (alive) setIsAdmin(false);
+            } finally {
+                if (alive) setAuthLoaded(true);
             }
         })();
         return () => {
@@ -93,6 +96,12 @@ export default function InformasiJabatanPage() {
         return `Anjab ${titleCase(words)}.pdf`;
     }, [id]);
 
+    const fallbackInfofakNiceName = useMemo(() => {
+        if (!id) return "Infofak.pdf";
+        const words = id.replace(/-/g, " ");
+        return `Infofak ${titleCase(words)}.pdf`;
+    }, [id]);
+
     // href edit: pakai full path (/) - langsung ke tugas-pokok (ABK)
     const editHref = useMemo(() => {
         if (rawSlug.length === 0) return "#";
@@ -100,19 +109,27 @@ export default function InformasiJabatanPage() {
         return `/anjab/edit/tugas-pokok/${fullPath}`;
     }, [rawSlug]);
 
-    // Blob URL + blob + filename
+    // Blob URL + blob + filename (Analisis Jabatan)
     const [pdfSrc, setPdfSrc] = useState<string | null>(null);
-    const [pdfBlob, setPdfBlob] = useState<Blob | null>(null);
+    const [, setPdfBlob] = useState<Blob | null>(null);
     const [fileName, setFileName] = useState<string | null>(null);
     const [status, setStatus] = useState<Status>("idle");
+
+    // Blob URL + filename (Informasi Faktor Jabatan) - loaded lazily when tab opened
+    const [infofakSrc, setInfofakSrc] = useState<string | null>(null);
+    const [infofakFileName, setInfofakFileName] = useState<string | null>(null);
+    const [infofakStatus, setInfofakStatus] = useState<Status>("idle");
+
     const [activeTab, setActiveTab] = useState<TabType>("info");
 
     // Check URL param for tab preference ONCE on mount only
     useEffect(() => {
         const urlParams = new URLSearchParams(window.location.search);
         const tabParam = urlParams.get('tab');
-        if (tabParam === 'pdf') {
+        if (tabParam === 'pdf' || tabParam === 'anjab') {
             setActiveTab('pdf');
+        } else if (tabParam === 'infofak') {
+            setActiveTab('infofak');
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []); // Run ONLY once on mount
@@ -144,6 +161,7 @@ export default function InformasiJabatanPage() {
     useEffect(() => {
         let alive = true;
         let currentUrl: string | null = null;
+        const controller = new AbortController();
 
         async function loadPdf() {
             if (!id) {
@@ -167,7 +185,7 @@ export default function InformasiJabatanPage() {
                 const res = await apiFetch(`/api/anjab/${encodedId}/pdf`, {
                     method: "GET",
                     cache: "no-store",
-                    // (opsional) pastikan Accept PDF
+                    signal: controller.signal,
                     headers: { Accept: "application/pdf" },
                 });
 
@@ -194,7 +212,8 @@ export default function InformasiJabatanPage() {
                 } else {
                     setStatus("error");
                 }
-            } catch {
+            } catch (err: any) {
+                if (err?.name === "AbortError") return;
                 if (alive) setStatus("error");
             }
         }
@@ -203,22 +222,118 @@ export default function InformasiJabatanPage() {
 
         return () => {
             alive = false;
+            controller.abort();
             if (currentUrl) URL.revokeObjectURL(currentUrl);
         };
     }, [id, encodedId, fallbackNiceName]);
 
+    // Reset Infofak state when jabatan slug changes
+    const infofakLoadedForIdRef = React.useRef<string | null>(null);
+    const infofakUrlRef = React.useRef<string | null>(null);
+
+    useEffect(() => {
+        infofakLoadedForIdRef.current = null;
+        if (infofakUrlRef.current) {
+            URL.revokeObjectURL(infofakUrlRef.current);
+            infofakUrlRef.current = null;
+        }
+        setInfofakSrc(null);
+        setInfofakFileName(null);
+        setInfofakStatus("idle");
+    }, [id]);
+
+    // Clean up Infofak object URL on unmount
+    useEffect(() => {
+        return () => {
+            if (infofakUrlRef.current) {
+                URL.revokeObjectURL(infofakUrlRef.current);
+                infofakUrlRef.current = null;
+            }
+        };
+    }, []);
+
+    // Reset tab infofak ke info bila user bukan admin (mis. akses langsung ?tab=infofak)
+    useEffect(() => {
+        if (authLoaded && !isAdmin && activeTab === "infofak") {
+            setActiveTab("info");
+        }
+    }, [authLoaded, isAdmin, activeTab]);
+
+    // Load Infofak PDF lazily when Informasi Faktor Jabatan tab is active (admin only)
+    useEffect(() => {
+        if (!isAdmin || activeTab !== "infofak" || !id) return;
+        if (infofakLoadedForIdRef.current === id) return;
+
+        let alive = true;
+        const controller = new AbortController();
+        infofakLoadedForIdRef.current = id;
+
+        async function loadInfofakPdf() {
+            try {
+                setInfofakStatus("loading");
+                setInfofakFileName(null);
+
+                const res = await apiFetch(`/api/anjab/${encodedId}/infofak-pdf`, {
+                    method: "GET",
+                    cache: "no-store",
+                    signal: controller.signal,
+                    headers: { Accept: "application/pdf" },
+                });
+
+                if (!alive) return;
+
+                if (res.ok) {
+                    const cd = res.headers.get("Content-Disposition");
+                    const parsedName = parseContentDispositionFilename(cd);
+                    const niceName = parsedName || fallbackInfofakNiceName;
+
+                    const blob = await res.blob();
+                    if (!alive) return;
+                    const url = URL.createObjectURL(blob);
+                    if (infofakUrlRef.current) URL.revokeObjectURL(infofakUrlRef.current);
+                    infofakUrlRef.current = url;
+                    setInfofakSrc(url);
+                    setInfofakFileName(niceName);
+                    setInfofakStatus("ok");
+                } else if (res.status === 404) {
+                    setInfofakStatus("notfound");
+                } else {
+                    infofakLoadedForIdRef.current = null;
+                    setInfofakStatus("error");
+                }
+            } catch (err: any) {
+                if (err?.name === "AbortError") return;
+                if (alive) {
+                    infofakLoadedForIdRef.current = null;
+                    setInfofakStatus("error");
+                }
+            }
+        }
+
+        loadInfofakPdf();
+
+        return () => {
+            alive = false;
+            controller.abort();
+            if (!infofakUrlRef.current && infofakLoadedForIdRef.current === id) {
+                // Allow retry if aborted mid-flight before finishing
+                infofakLoadedForIdRef.current = null;
+            }
+        };
+    }, [isAdmin, activeTab, id, encodedId, fallbackInfofakNiceName]);
+
     // Handler unduh dengan nama file cantik
-    const handleDownload = () => {
-        if (!pdfSrc) return;
+    const handleDownloadFile = (src: string | null, name: string) => {
+        if (!src) return;
         const a = document.createElement("a");
-        a.href = pdfSrc;                // pakai blob URL yang sama
-        a.download = fileName || fallbackNiceName; // kontrol nama file
+        a.href = src;
+        a.download = name;
         document.body.appendChild(a);
         a.click();
         a.remove();
     };
 
-    const handleDownloadDocx = async () => {
+    const handleDownloadDocxFromEndpoint = async (endpoint: string, downloadName: string) => {
         if (!id) return;
         try {
             MySwal.fire({
@@ -230,18 +345,17 @@ export default function InformasiJabatanPage() {
                 }
             });
 
-            // Use the new docx-template API directly
-            const res = await apiFetch(`/api/anjab/${encodedId}/docx-template`, {
+            const res = await apiFetch(endpoint, {
                 method: "GET",
                 cache: "no-store",
             });
-            
+
             if (res.ok) {
                 const blob = await res.blob();
                 const url = URL.createObjectURL(blob);
                 const a = document.createElement("a");
                 a.href = url;
-                a.download = (fileName || fallbackNiceName).replace('.pdf', '.docx');
+                a.download = downloadName;
                 document.body.appendChild(a);
                 a.click();
                 a.remove();
@@ -261,6 +375,28 @@ export default function InformasiJabatanPage() {
                 icon: "error"
             });
         }
+    };
+
+    const handleDownload = () => {
+        handleDownloadFile(pdfSrc, fileName || fallbackNiceName);
+    };
+
+    const handleDownloadDocx = () => {
+        return handleDownloadDocxFromEndpoint(
+            `/api/anjab/${encodedId}/docx-template`,
+            (fileName || fallbackNiceName).replace(/\.pdf$/i, '.docx')
+        );
+    };
+
+    const handleDownloadInfofak = () => {
+        handleDownloadFile(infofakSrc, infofakFileName || fallbackInfofakNiceName);
+    };
+
+    const handleDownloadInfofakDocx = () => {
+        return handleDownloadDocxFromEndpoint(
+            `/api/anjab/${encodedId}/infofak-docx`,
+            (infofakFileName || fallbackInfofakNiceName).replace(/\.pdf$/i, '.docx')
+        );
     };
 
 
@@ -359,211 +495,171 @@ export default function InformasiJabatanPage() {
         );
     }
 
-    if (status === "loading" || status === "idle") {
-        return (
-            <div className="pt-6">
-                <div className="px-6 py-3 border-b border-gray-200">
-                    <AnjabBreadcrumb currentId={id} currentTitle={slugToTitle(id)} rawSlug={rawSlug} />
-                </div>
-
-                {/* Tab Navigation - Loading State */}
-                <div className="px-6 py-0 space-x-8 bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700">
-                    <nav className="flex space-x-8">
-                        <button
-                            onClick={() => setActiveTab("info")}
-                            className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors ${activeTab === "info"
-                                ? "border-brand-500 text-brand-600 dark:text-brand-400"
-                                    : "border-transparent text-gray-500"
-                            }`}
-                        >
-                            <div className="flex items-center gap-2">
-                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                                </svg>
-                                Informasi Jabatan
-                            </div>
-                        </button>
-                        <button
-                            onClick={() => setActiveTab("pdf")}
-                            className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors ${activeTab === "pdf"
-                                ? "border-brand-500 text-brand-600 dark:text-brand-400"
-                                    : "border-transparent text-gray-500"
-                            }`}
-                        >
-                            <div className="flex items-center gap-2">
-                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                                </svg>
-                                Dokumen
-                                <div className="inline-flex items-center justify-center w-4 h-4">
-                                    <div className="w-2 h-2 bg-blue-500 rounded-full animate-pulse"></div>
-                                </div>
-                            </div>
-                        </button>
-                    </nav>
-
-                </div>
-
-                {/* Loading Content */}
-                <div className="p-6">
-                    {activeTab === "info" && <JabatanInfoCard currentId={id} className="mb-6" />}
-                    {activeTab === "pdf" && (
-                        <div className="flex items-center justify-center h-96">
-                            <div className="text-center space-y-3">
-                                <div className="w-12 h-12 border-4 border-brand-500 border-t-transparent rounded-full animate-spin mx-auto"></div>
-                                <p className="text-gray-500">Loading PDF...</p>
-                            </div>
-                        </div>
-                    )}
-                </div>
-            </div>
-        );
-    }
-
-    // === NOT FOUND / ERROR
-    if (status === "notfound" || status === "error") {
-        const isNotFound = status === "notfound";
-
-        // Non-admin: pesan sederhana (tanpa aksi)
-        if (!isAdmin) {
+    // Shared helper to render status dot for document tabs
+    const renderStatusDot = (st: Status, src: string | null) => {
+        if (st === "loading" || st === "idle") {
             return (
-                <div className="pt-6">
-                    <div className="px-6 py-3 border-b border-gray-200">
-                        <AnjabBreadcrumb currentId={id} currentTitle={slugToTitle(id)} rawSlug={rawSlug} />
-                    </div>
+                <div className="inline-flex items-center justify-center w-4 h-4">
+                    <div className="w-2 h-2 bg-blue-500 rounded-full animate-pulse"></div>
+                </div>
+            );
+        }
+        if (src) {
+            return <span className="inline-flex items-center justify-center w-2 h-2 bg-green-500 rounded-full"></span>;
+        }
+        if (st === "notfound" || st === "error") {
+            return <span className="inline-flex items-center justify-center w-2 h-2 bg-red-500 rounded-full"></span>;
+        }
+        return null;
+    };
 
-                    {/* Tab Navigation - Error State */}
-                    <div className="px-6 py-0 bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700">
-                        <nav className="flex space-x-8">
-                            <button
-                                onClick={() => setActiveTab("info")}
-                                className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors ${activeTab === "info"
-                                    ? "border-brand-500 text-brand-600 dark:text-brand-400"
-                                        : "border-transparent text-gray-500"
-                                }`}
-                            >
-                                <div className="flex items-center gap-2">
-                                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                                    </svg>
-                                    Informasi Jabatan
-                                </div>
-                            </button>
-                            <button
-                                onClick={() => setActiveTab("pdf")}
-                                className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors ${activeTab === "pdf"
-                                    ? "border-brand-500 text-brand-600 dark:text-brand-400"
-                                        : "border-transparent text-gray-500"
-                                }`}
-                            >
-                                <div className="flex items-center gap-2">
-                                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                                    </svg>
-                                    Dokumen
-                                    <span className="inline-flex items-center justify-center w-2 h-2 bg-red-500 rounded-full"></span>
-                                </div>
-                            </button>
-                        </nav>
-                    </div>
+    // Shared document viewer tab panel (used for both Analisis Jabatan & Informasi Faktor Jabatan)
+    const renderDocumentPanel = (opts: {
+        docStatus: Status;
+        src: string | null;
+        displayName: string;
+        titlePrefix: string;
+        emptyLabel: string;
+        onDownloadPdf: () => void;
+        onDownloadDocx: () => void;
+    }) => {
+        const { docStatus, src, displayName, titlePrefix, emptyLabel, onDownloadPdf, onDownloadDocx } = opts;
 
-                    <div className="p-4 sm:p-6">
-                        {activeTab === "info" && <JabatanInfoCard currentId={id} className="mb-6" />}
-                        <div className="w-full min-h-[calc(100dvh-400px)] flex items-center justify-center">
-                            <div className="w-full max-w-3xl text-center space-y-3 px-4">
-                                <p className={isNotFound ? "text-gray-800" : "text-red-700"}>
-                                    {isNotFound ? (
-                                        <>
-                                            Data tidak ditemukan untuk <b>{slugToTitle(id)}</b>.
-                                        </>
-                                    ) : (
-                                        <>
-                                            Terjadi kesalahan saat memuat data <b>{slugToTitle(id)}</b>. Coba lagi nanti.
-                                        </>
-                                    )}
-                                </p>
+        if (docStatus === "loading" || docStatus === "idle") {
+            return (
+                <div className="flex items-center justify-center h-96">
+                    <div className="text-center space-y-3">
+                        <div className="w-12 h-12 border-4 border-brand-500 border-t-transparent rounded-full animate-spin mx-auto"></div>
+                        <p className="text-gray-500">Loading PDF...</p>
+                    </div>
+                </div>
+            );
+        }
+
+        if (docStatus === "notfound" || docStatus === "error") {
+            const isNotFound = docStatus === "notfound";
+            return (
+                <div className="p-4 sm:p-6 lg:p-8 w-full max-w-full mx-auto space-y-6">
+                    <div className="w-full min-h-[calc(100dvh-400px)] flex items-center justify-center">
+                        <div className="w-full max-w-3xl text-center space-y-4 px-4">
+                            <p className={isNotFound ? "text-gray-800" : "text-red-700"}>
+                                {isNotFound ? (
+                                    <>Data tidak ditemukan untuk <b>{slugToTitle(id)}</b>.</>
+                                ) : (
+                                    <>Terjadi kesalahan saat memuat {emptyLabel} <b>{slugToTitle(id)}</b>. Coba lagi nanti.</>
+                                )}
+                            </p>
+                            {isAdmin ? (
+                                <div className="flex items-center justify-center">
+                                    <Link href="/anjab/master">
+                                        <Button className="w-full sm:w-auto px-6 py-3" size="sm">
+                                            Tambah Anjab
+                                        </Button>
+                                    </Link>
+                                </div>
+                            ) : (
                                 <p className="text-sm text-gray-600">
                                     <b>
                                         Silakan Hubungi Subbagian Organisasi Bagian Organisasi dan Ketatalaksanaan
-                                        untuk melihat Dokumen Analisis Jabatan.
+                                        untuk melihat {emptyLabel}.
                                     </b>
                                 </p>
-                            </div>
+                            )}
                         </div>
                     </div>
                 </div>
             );
         }
 
-        // Admin: tampilkan opsi unggah/buat manual
         return (
-            <div className="pt-16">
-                <div className="px-6 py-3 border-b border-gray-200">
-                    <AnjabBreadcrumb currentId={id} currentTitle={slugToTitle(id)} rawSlug={rawSlug} />
-                </div>
-
-                {/* Tab Navigation - Admin Error State */}
-                <div className="px-6 py-0 bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700">
-                    <nav className="flex space-x-8">
-                        <button
-                            onClick={() => setActiveTab("info")}
-                            className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors ${activeTab === "info"
-                                ? "border-brand-500 text-brand-600 dark:text-brand-400"
-                                    : "border-transparent text-gray-500"
-                            }`}
-                        >
-                            <div className="flex items-center gap-2">
-                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                                </svg>
-                                Informasi Jabatan
-                            </div>
-                        </button>
-                        <button
-                            onClick={() => setActiveTab("pdf")}
-                            className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors ${activeTab === "pdf"
-                                ? "border-brand-500 text-brand-600 dark:text-brand-400"
-                                    : "border-transparent text-gray-500"
-                            }`}
-                            disabled
-                        >
-                            <div className="flex items-center gap-2 opacity-50">
-                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                                </svg>
-                                Dokumen
-                                <span className="inline-flex items-center justify-center w-2 h-2 bg-red-500 rounded-full"></span>
-                            </div>
-                        </button>
-                    </nav>
-                </div>
-
-                <div className="p-4 sm:p-6 lg:p-8 w-full max-w-full mx-auto space-y-6">
-                    <JabatanInfoCard currentId={id} />
-
-                    <div className="text-center space-y-2">
-                        <p className={isNotFound ? "text-gray-800" : "text-red-700"}>
-                            {isNotFound ? (
-                                <>Data tidak ditemukan untuk <b>{slugToTitle(id)}</b>.</>
-                            ) : (
-                                <>Terjadi kesalahan saat memuat data <b>{slugToTitle(id)}</b>. Coba lagi nanti.</>
+            <div className="bg-white dark:bg-gray-800">
+                {/* PDF Action Bar */}
+                <div className="px-4 sm:px-6 py-3 border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900">
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                            <span className="text-sm text-gray-600 dark:text-gray-400 truncate">
+                                {displayName}
+                            </span>
+                            {src && (
+                                <span className="inline-flex items-center px-2 py-1 rounded text-xs bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200 flex-shrink-0">
+                                    Dokumen Tersedia
+                                </span>
                             )}
-                        </p>
-                    </div>
+                        </div>
 
-                    <div className="flex items-center justify-center">
-                        <Link href="/anjab/master">
-                            <Button className="w-full sm:w-auto px-6 py-3" size="sm">
-                                Tambah Anjab
-                            </Button>
-                        </Link>
+                        {src && (
+                            <div className="flex items-center gap-2 flex-shrink-0">
+                                <a
+                                    href={src}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs sm:text-sm outline-1 outline-green-700 bg-white text-black rounded hover:bg-green-200 transition-colors"
+                                >
+                                    <svg className="w-3.5 h-3.5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+                                    </svg>
+                                    <span className="hidden sm:inline">Full Screen</span>
+                                    <span className="sm:hidden">Layar Penuh</span>
+                                </a>
+                                {isAdmin && (
+                                    <button
+                                        onClick={onDownloadDocx}
+                                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs sm:text-sm bg-blue-600 text-white rounded hover:bg-blue-700 transition-colors"
+                                    >
+                                        <svg className="w-3.5 h-3.5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                                        </svg>
+                                        <span className="hidden sm:inline">Unduh Word</span>
+                                        <span className="sm:hidden">Word</span>
+                                    </button>
+                                )}
+                                <button
+                                    onClick={onDownloadPdf}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs sm:text-sm bg-brand-600 text-white rounded hover:bg-brand-700 transition-colors"
+                                >
+                                    <svg className="w-3.5 h-3.5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                                    </svg>
+                                    <span className="hidden sm:inline">Unduh PDF</span>
+                                    <span className="sm:hidden">PDF</span>
+                                </button>
+                            </div>
+                        )}
                     </div>
+                </div>
+
+                {/* PDF Viewer */}
+                <div
+                    className="relative w-full"
+                    style={{
+                        height: "calc(100vh - var(--header-height) - 120px)",
+                        minHeight: "400px",
+                    }}
+                >
+                    {src ? (
+                        <iframe
+                            src={src}
+                            className="w-full h-full border-0"
+                            style={{ WebkitOverflowScrolling: "touch" } as React.CSSProperties}
+                            title={`${titlePrefix} - ${slugToTitle(id)}`}
+                        />
+                    ) : (
+                        <div className="w-full h-full flex items-center justify-center text-gray-500 dark:text-gray-400">
+                            <div className="text-center space-y-3">
+                                <svg className="w-16 h-16 mx-auto text-gray-300 dark:text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                                </svg>
+                                <p className="text-lg font-medium">Dokumen PDF tidak tersedia</p>
+                                <p className="text-sm">Silakan hubungi administrator untuk mengunggah dokumen</p>
+                            </div>
+                        </div>
+                    )}
                 </div>
             </div>
         );
-    }
+    };
 
-    // === OK → tampilkan dengan sistem tab
+    // === Unified 3-tab view (Informasi Jabatan, Analisis Jabatan, Informasi Faktor Jabatan)
     return (
         <div className="pt-6">
             {/* Breadcrumb */}
@@ -577,9 +673,10 @@ export default function InformasiJabatanPage() {
                     <nav className="flex space-x-4 sm:space-x-8 min-w-max">
                         <button
                             onClick={() => setActiveTab("info")}
-                            className={`py-4 px-2 border-b-2 font-medium text-sm transition-colors whitespace-nowrap ${activeTab === "info"
-                                ? "border-brand-500 text-brand-600 dark:text-brand-400"
-                                : "border-transparent text-gray-500 hover:text-gray-700 hover:border-brand-100 dark:text-gray-400 dark:hover:text-brand-100"
+                            className={`py-4 px-2 border-b-2 font-medium text-sm transition-colors whitespace-nowrap ${
+                                activeTab === "info"
+                                    ? "border-brand-500 text-brand-600 dark:text-brand-400"
+                                    : "border-transparent text-gray-500 hover:text-gray-700 hover:border-brand-100 dark:text-gray-400 dark:hover:text-brand-100"
                             }`}
                         >
                             <div className="flex items-center gap-2">
@@ -592,26 +689,46 @@ export default function InformasiJabatanPage() {
                         </button>
                         <button
                             onClick={() => setActiveTab("pdf")}
-                            className={`py-4 px-2 border-b-2 font-medium text-sm transition-colors whitespace-nowrap ${activeTab === "pdf"
-                                ? "border-brand-500 text-brand-600 dark:text-brand-400"
-                                : "border-transparent text-gray-500 hover:text-gray-700 hover:border-brand-100 dark:text-gray-400 dark:hover:text-brand-100"
+                            className={`py-4 px-2 border-b-2 font-medium text-sm transition-colors whitespace-nowrap ${
+                                activeTab === "pdf"
+                                    ? "border-brand-500 text-brand-600 dark:text-brand-400"
+                                    : "border-transparent text-gray-500 hover:text-gray-700 hover:border-brand-100 dark:text-gray-400 dark:hover:text-brand-100"
                             }`}
                         >
                             <div className="flex items-center gap-2">
                                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                                 </svg>
-                                <span className="hidden sm:inline">Dokumen</span>
-                                <span className="sm:hidden">PDF</span>
-                                {pdfSrc && (
-                                    <span className="inline-flex items-center justify-center w-2 h-2 bg-green-500 rounded-full"></span>
-                                )}
+                                <span className="hidden sm:inline">Analisis Jabatan</span>
+                                <span className="sm:hidden">Anjab</span>
+                                {renderStatusDot(status, pdfSrc)}
                             </div>
                         </button>
+                        {isAdmin && (
+                            <button
+                                onClick={() => setActiveTab("infofak")}
+                                className={`py-4 px-2 border-b-2 font-medium text-sm transition-colors whitespace-nowrap ${
+                                    activeTab === "infofak"
+                                        ? "border-brand-500 text-brand-600 dark:text-brand-400"
+                                        : "border-transparent text-gray-500 hover:text-gray-700 hover:border-brand-100 dark:text-gray-400 dark:hover:text-brand-100"
+                                }`}
+                            >
+                                <div className="flex items-center gap-2">
+                                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01" />
+                                    </svg>
+                                    <span className="hidden sm:inline">Informasi Faktor Jabatan</span>
+                                    <span className="sm:hidden">Infofak</span>
+                                    {activeTab === "infofak" || infofakStatus !== "idle"
+                                        ? renderStatusDot(infofakStatus, infofakSrc)
+                                        : null}
+                                </div>
+                            </button>
+                        )}
                     </nav>
 
                     {/* Admin Action Buttons */}
-                    {isAdmin && (
+                    {isAdmin && status === "ok" && (
                         <div className="flex items-center gap-2 flex-shrink-0">
                             <Link
                                 href={editHref}
@@ -630,99 +747,61 @@ export default function InformasiJabatanPage() {
 
             {/* Tab Content */}
             {activeTab === "info" && (
-                <div className="p-4 sm:p-6 min-h-[calc(100dvh-200px)]">
+                <div className="p-4 sm:p-6 min-h-[calc(100dvh-200px)] space-y-6">
                     <div className="w-full max-w-full mx-auto">
-                        {/* Jabatan Info Card */}
                         <JabatanInfoCard currentId={id} />
                     </div>
-                </div>
-            )}
-
-            {activeTab === "pdf" && (
-                <div className="bg-white dark:bg-gray-800">
-                    {/* PDF Action Bar */}
-                    <div className="px-4 sm:px-6 py-3 border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900">
-                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                            <div className="flex items-center gap-3 min-w-0">
-                                <span className="text-sm text-gray-600 dark:text-gray-400 truncate">
-                                    {fileName || fallbackNiceName}
-                                </span>
-                                {pdfSrc && (
-                                    <span className="inline-flex items-center px-2 py-1 rounded text-xs bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200 flex-shrink-0">
-                                        Dokumen Tersedia
-                                    </span>
+                    {(status === "notfound" || status === "error") && (
+                        <div className="text-center space-y-4 py-4">
+                            <p className={status === "notfound" ? "text-gray-800" : "text-red-700"}>
+                                {status === "notfound" ? (
+                                    <>Data tidak ditemukan untuk <b>{slugToTitle(id)}</b>.</>
+                                ) : (
+                                    <>Terjadi kesalahan saat memuat data <b>{slugToTitle(id)}</b>. Coba lagi nanti.</>
                                 )}
-                            </div>
-
-                            {pdfSrc && (
-                                <div className="flex items-center gap-2 flex-shrink-0">
-                                    <a
-                                        href={pdfSrc}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs sm:text-sm outline-1 outline-green-700 bg-white text-black rounded hover:bg-green-200 transition-colors"
-                                    >
-                                        <svg className="w-3.5 h-3.5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
-                                        </svg>
-                                        <span className="hidden sm:inline">Full Screen</span>
-                                        <span className="sm:hidden">Layar Penuh</span>
-                                    </a>
-                                    {isAdmin && (
-                                        <button
-                                            onClick={handleDownloadDocx}
-                                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs sm:text-sm bg-blue-600 text-white rounded hover:bg-blue-700 transition-colors"
-                                        >
-                                            <svg className="w-3.5 h-3.5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                                            </svg>
-                                            <span className="hidden sm:inline">Unduh Word</span>
-                                            <span className="sm:hidden">Word</span>
-                                        </button>
-                                    )}
-                                    <button
-                                        onClick={handleDownload}
-                                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs sm:text-sm bg-brand-600 text-white rounded hover:bg-brand-700 transition-colors"
-                                    >
-                                        <svg className="w-3.5 h-3.5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                                        </svg>
-                                        <span className="hidden sm:inline">Unduh PDF</span>
-                                        <span className="sm:hidden">PDF</span>
-                                    </button>
+                            </p>
+                            {isAdmin ? (
+                                <div className="flex items-center justify-center">
+                                    <Link href="/anjab/master">
+                                        <Button className="w-full sm:w-auto px-6 py-3" size="sm">
+                                            Tambah Anjab
+                                        </Button>
+                                    </Link>
                                 </div>
+                            ) : (
+                                <p className="text-sm text-gray-600">
+                                    <b>
+                                        Silakan Hubungi Subbagian Organisasi Bagian Organisasi dan Ketatalaksanaan
+                                        untuk melihat Dokumen Analisis Jabatan.
+                                    </b>
+                                </p>
                             )}
                         </div>
-                    </div>
-
-                    {/* PDF Viewer */}
-                    <div className="relative w-full" style={{
-                        height: "calc(100vh - var(--header-height) - 120px)", // Dynamic height considering header and tab bars
-                        minHeight: "400px"
-                    }}>
-                        {pdfSrc ? (
-                            <iframe
-                                src={pdfSrc}
-                                className="w-full h-full border-0"
-                                style={{
-                                    WebkitOverflowScrolling: "touch",
-                                } as React.CSSProperties}
-                                title={`Preview PDF - ${slugToTitle(id)}`}
-                            />
-                        ) : (
-                            <div className="w-full h-full flex items-center justify-center text-gray-500 dark:text-gray-400">
-                                <div className="text-center space-y-3">
-                                    <svg className="w-16 h-16 mx-auto text-gray-300 dark:text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                                    </svg>
-                                    <p className="text-lg font-medium">Dokumen PDF tidak tersedia</p>
-                                    <p className="text-sm">Silakan hubungi administrator untuk mengunggah dokumen</p>
-                                </div>
-                            </div>
-                        )}
-                    </div>
+                    )}
                 </div>
             )}
+
+            {activeTab === "pdf" &&
+                renderDocumentPanel({
+                    docStatus: status,
+                    src: pdfSrc,
+                    displayName: fileName || fallbackNiceName,
+                    titlePrefix: "Preview PDF",
+                    emptyLabel: "Dokumen Analisis Jabatan",
+                    onDownloadPdf: handleDownload,
+                    onDownloadDocx: handleDownloadDocx,
+                })}
+
+            {isAdmin && activeTab === "infofak" &&
+                renderDocumentPanel({
+                    docStatus: infofakStatus,
+                    src: infofakSrc,
+                    displayName: infofakFileName || fallbackInfofakNiceName,
+                    titlePrefix: "Preview Infofak PDF",
+                    emptyLabel: "Dokumen Informasi Faktor Jabatan",
+                    onDownloadPdf: handleDownloadInfofak,
+                    onDownloadDocx: handleDownloadInfofakDocx,
+                })}
         </div>
     );
 }

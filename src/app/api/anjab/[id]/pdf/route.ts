@@ -3,7 +3,7 @@ import {NextRequest, NextResponse} from "next/server";
 import {getAnjabByIdOrSlug} from "@/lib/anjab-queries";
 import { generateAnjabDocx } from "@/lib/anjab-docx-generator";
 import { getUserFromReq } from "@/lib/auth";
-import { convertDocxBufferToPdfBuffer } from "@/lib/pdf-converter";
+import { getOrCreateCachedPdf } from "@/lib/pdf-converter";
 import fs from "fs/promises";
 import path from "path";
 const CACHE_DIR = path.join(process.cwd(), "storage", "pdf-cache");
@@ -40,7 +40,7 @@ export async function GET(
         await ensureCacheDir();
 
         // ✅ pastikan updated_at valid
-        let updatedAtRaw = (data as any).updated_at;
+        const updatedAtRaw = (data as any).updated_at;
         let updatedAt: Date;
         if (updatedAtRaw) {
             updatedAt = new Date(updatedAtRaw);
@@ -58,34 +58,18 @@ export async function GET(
         const cacheFile = `${cachePrefix}-${uniqueId}-${safeIso}.pdf`;
         const cachePath = path.join(CACHE_DIR, cacheFile);
 
-        // coba load dari cache
-        try {
-            const pdfBuffer = await fs.readFile(cachePath);
-            return new Response(pdfBuffer, {
-                status: 200,
-                headers: {
-                    "Content-Type": "application/pdf",
-                    "Content-Disposition": `inline; filename="Anjab ${data.nama_jabatan}.pdf"`,
-                },
-            });
-        } catch {
-            // cache miss → lanjut generate
-        }
-
-        // generate docx → pdf
-        const docxBuffer = generateAnjabDocx(data);
-        
         let pdfBuffer: Buffer;
         try {
-            pdfBuffer = await convertDocxBufferToPdfBuffer(docxBuffer, data.id);
+            pdfBuffer = await getOrCreateCachedPdf(
+                cachePath,
+                () => generateAnjabDocx(data),
+                String(data.id)
+            );
         } catch (error: any) {
             return NextResponse.json({error: error.message || "Gagal konversi ke PDF"}, {status: 500});
         }
-        
-        // simpan ke cache aslinya
-        await fs.writeFile(cachePath, pdfBuffer);
 
-        return new Response(pdfBuffer, {
+        return new NextResponse(new Uint8Array(pdfBuffer), {
             status: 200,
             headers: {
                 "Content-Type": "application/pdf",
